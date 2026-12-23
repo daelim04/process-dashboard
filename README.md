@@ -32,3 +32,4 @@ npm run dev
 1. `npm run db:clear-seed`로 샘플 데이터를 지웁니다. 화면의 "시뮬레이션 데이터" 표시도 함께 사라집니다.
 2. `db/schema.sql`의 테이블에 데이터를 넣습니다. 대시보드는 `hourly_production`의 마지막 시간을 기준으로 기간을 계산합니다.
 3. 수율 목표와 SPC 관리 기준은 `app/_lib/processes.ts`에서 수정합니다.
+푸시 권한 확인용 테스트 라인입니다.
