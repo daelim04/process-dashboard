@@ -53,3 +53,43 @@ create table if not exists alarm_acknowledgements (
   alarm_id        text        primary key,
   acknowledged_at timestamptz not null default now()
 );
+
+-- 웨이퍼 제조·산화 상세 화면. 장비가 한 번 처리할 때마다 한 행.
+-- process_id, step, metric 값은 app/_lib/detail/metrics.ts의 id와 같아야 한다.
+create table if not exists process_runs (
+  run_id      text        primary key,
+  process_id  text        not null check (process_id in ('wafer', 'oxidation')),
+  step        text        not null,
+  tool_id     text        not null references tools (id),
+  method      text        check (method in ('dry', 'wet')),
+  finished_at timestamptz not null,
+  wafers_in   integer     not null check (wafers_in > 0),
+  scrap       integer     not null check (scrap between 0 and wafers_in),
+  -- 산화 공정은 산화 방식이 꼭 있어야 한다.
+  check ((process_id = 'oxidation') = (method is not null))
+);
+create index if not exists process_runs_process_idx on process_runs (process_id, finished_at);
+create index if not exists process_runs_tool_idx on process_runs (tool_id, finished_at);
+
+create table if not exists run_measurements (
+  run_id text             not null references process_runs (run_id) on delete cascade,
+  metric text             not null,
+  value  double precision not null,
+  primary key (run_id, metric)
+);
+
+-- 웨이퍼 표면 결함 위치. 웨이퍼 중심이 (0, 0), 가장자리 반지름이 1이다.
+create table if not exists run_defects (
+  run_id text             not null references process_runs (run_id) on delete cascade,
+  x      double precision not null,
+  y      double precision not null,
+  kind   text             not null,
+  check (x * x + y * y <= 1.0001)
+);
+create index if not exists run_defects_run_idx on run_defects (run_id);
+
+-- 산화막 두께(nm) 49점. 순서는 metrics.ts의 THICKNESS_SITES와 같다.
+create table if not exists run_thickness_maps (
+  run_id text               primary key references process_runs (run_id) on delete cascade,
+  sites  double precision[] not null check (cardinality(sites) = 49)
+);

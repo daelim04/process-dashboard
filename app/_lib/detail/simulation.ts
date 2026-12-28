@@ -1,0 +1,273 @@
+// 웨이퍼 제조·산화 공정의 시뮬레이션 데이터. (장비, 시각)에 대해 결정적이다.
+// scripts/db.mts가 Node로 직접 실행하므로 import 경로에 .ts 확장자가 필요하다.
+
+import {
+  rand,
+  simulationSource,
+  toolState,
+  toolStateEvents,
+} from "../simulation.ts";
+import { predictThickness } from "./deal-grove.ts";
+import {
+  DEFECT_KINDS,
+  INSPECTION_STEP,
+  OXIDATION_METRICS,
+  OXIDATION_STEP,
+  THICKNESS_SITES,
+  uniformityOf,
+  WAFER_STEPS,
+  ZONE_METRICS,
+  type DetailProcessId,
+  type Method,
+  type Metric,
+  type WaferStepId,
+} from "./metrics.ts";
+import type { DetailRaw, DetailSource, RunMap } from "./source.ts";
+
+const EXCURSION_RATE = 0.02;
+const MAP_LOOKBACK_HOURS = 14 * 24;
+
+type SimTool = {
+  id: string;
+  process: DetailProcessId;
+  step: string;
+  /** 난수와 상태 이력에 쓰는 번호. 종합 화면의 공정 번호(0~4)와 겹치지 않는다. */
+  key: number;
+  index: number;
+  everyHours: number;
+  batch: number;
+  scrapRate: number;
+};
+
+const WAFER_TOOLS: Record<WaferStepId, { prefix: string; scrapRate: number }> = {
+  ingot: { prefix: "CZ", scrapRate: 0.012 },
+  slice: { prefix: "SAW", scrapRate: 0.01 },
+  edge: { prefix: "EDG", scrapRate: 0.005 },
+  lap: { prefix: "LAP", scrapRate: 0.007 },
+  polish: { prefix: "POL", scrapRate: 0.009 },
+  clean: { prefix: "CLN", scrapRate: 0.006 },
+};
+
+export const DETAIL_TOOLS: SimTool[] = [
+  ...WAFER_STEPS.flatMap(({ id }, step) =>
+    [0, 1].map((index) => ({
+      id: `${WAFER_TOOLS[id].prefix}-0${index + 1}`,
+      process: "wafer" as const,
+      step: id,
+      key: 10 + step,
+      index,
+      everyHours: 2,
+      batch: 25,
+      scrapRate: WAFER_TOOLS[id].scrapRate,
+    })),
+  ),
+  ...[0, 1, 2, 3].map((index) => ({
+    id: `OXD-0${index + 1}`,
+    process: "oxidation" as const,
+    step: OXIDATION_STEP,
+    key: 20,
+    index,
+    everyHours: 3,
+    batch: 100,
+    scrapRate: 0.006,
+  })),
+];
+
+export type SimRun = RunMap & {
+  process: DetailProcessId;
+  step: string;
+  wafers: number;
+  scrap: number;
+  values: Record<string, number>;
+};
+
+function gaussian(...keys: number[]): number {
+  return (
+    Math.sqrt(-2 * Math.log(1 - rand(101, ...keys))) *
+    Math.cos(2 * Math.PI * rand(102, ...keys))
+  );
+}
+
+function defectMap(count: number, keys: number[]): RunMap["defects"] {
+  const angle = 2 * Math.PI * rand(110, ...keys);
+  const offset = 0.6 * (rand(111, ...keys) - 0.5);
+  return Array.from({ length: count }, (_, i) => {
+    const kind = rand(112, ...keys, i);
+    if (kind < 0.25) {
+      // 스크래치는 한 직선을 따라 나타난다.
+      const along = 0.9 * (rand(113, ...keys, i) - 0.5);
+      return {
+        x: along * Math.cos(angle) - offset * Math.sin(angle),
+        y: along * Math.sin(angle) + offset * Math.cos(angle),
+        kind: DEFECT_KINDS[1],
+      };
+    }
+    const radius = 0.95 * Math.sqrt(rand(114, ...keys, i));
+    const theta = 2 * Math.PI * rand(115, ...keys, i);
+    return {
+      x: radius * Math.cos(theta),
+      y: radius * Math.sin(theta),
+      kind: kind < 0.75 ? DEFECT_KINDS[0] : DEFECT_KINDS[2],
+    };
+  });
+}
+
+/** 평균과 균일도가 주어진 값과 일치하는 두께 분포 */
+function thicknessMap(mean: number, uniformity: number, keys: number[]): number[] {
+  const tilt = 2 * Math.PI * rand(120, ...keys);
+  const bowl = rand(121, ...keys) < 0.5 ? -1 : 1;
+  const shape = THICKNESS_SITES.map(
+    ({ x, y }, i) =>
+      bowl * (x * x + y * y) +
+      0.4 * (x * Math.cos(tilt) + y * Math.sin(tilt)) +
+      0.15 * gaussian(122, ...keys, i),
+  );
+  const average = shape.reduce((total, v) => total + v, 0) / shape.length;
+  const range = Math.max(...shape) - Math.min(...shape);
+  const scale = (2 * uniformity) / 100 / range;
+  return shape.map((v) => mean * (1 + (v - average) * scale));
+}
+
+/** 그 시각에 끝난 처리. 장비가 멈춰 있거나 처리 주기가 아니면 null */
+export function simulateRun(tool: SimTool, hour: number): SimRun | null {
+  const { key, index, everyHours, batch } = tool;
+  if ((hour + index) % everyHours !== 0) return null;
+  if (toolState(key, index, hour) !== "run") return null;
+
+  const keys = [key, index, hour];
+  const method: Method | null =
+    tool.process === "wafer"
+      ? null
+      : rand(103, key, index, Math.floor(hour / 12)) < 0.5
+        ? "dry"
+        : "wet";
+  const metrics: readonly Metric[] =
+    method === null
+      ? WAFER_STEPS.find((step) => step.id === tool.step)!.metrics
+      : OXIDATION_METRICS[method];
+  const excursion =
+    rand(104, ...keys) < EXCURSION_RATE
+      ? Math.floor(rand(105, ...keys) * metrics.length)
+      : -1;
+
+  const values: Record<string, number> = {};
+  metrics.forEach((metric, i) => {
+    const sign = metric.upperOnly || rand(106, ...keys) < 0.5 ? 1 : -1;
+    const z = i === excursion ? sign * 3.6 : 0.75 * gaussian(...keys, i);
+    let center = metric.center;
+    if (metric.id === "oxide_thickness") {
+      center = predictThickness({
+        method: method!,
+        celsius:
+          ZONE_METRICS.reduce((total, id) => total + values[id], 0) /
+          ZONE_METRICS.length,
+        minutes: values.process_time,
+        kPa: values.pressure,
+      });
+    }
+    const value = Math.max(
+      metric.upperOnly ? metric.center * 0.2 : 0,
+      center + z * metric.sigma,
+    );
+    values[metric.id] = metric.unit === "개" ? Math.round(value) : value;
+  });
+
+  let sites: number[] | null = null;
+  if (method !== null) {
+    sites = thicknessMap(values.oxide_thickness, values.uniformity, keys);
+    values.uniformity = uniformityOf(sites);
+  }
+  const expected = batch * tool.scrapRate * (excursion >= 0 ? 4 : 1);
+  return {
+    run: `${tool.id}-${hour}`,
+    process: tool.process,
+    tool: tool.id,
+    step: tool.step,
+    method,
+    at: hour,
+    wafers: batch,
+    scrap: Math.floor(expected + rand(107, ...keys)),
+    values,
+    defects:
+      tool.step === INSPECTION_STEP ? defectMap(values.defects, keys) : [],
+    sites,
+  };
+}
+
+export function simulateDetailToolEvents(tool: SimTool, from: number, to: number) {
+  return toolStateEvents(tool.key, tool.index, from, to).map((event) => ({
+    tool: tool.id,
+    step: tool.step,
+    ...event,
+  }));
+}
+
+const toolsOf = (process: DetailProcessId) =>
+  DETAIL_TOOLS.filter((tool) => tool.process === process);
+
+export const detailSimulationSource: DetailSource = {
+  isSimulated: simulationSource.isSimulated,
+  latestHour: () => simulationSource.latestHour(),
+  acknowledgedAlarms: simulationSource.acknowledgedAlarms,
+  acknowledge: simulationSource.acknowledge,
+
+  async load({ process, tool: toolId, from, to, bucketHours, bucketCount }) {
+    const start = from - bucketHours * bucketCount;
+    const data: DetailRaw = {
+      production: [],
+      byBucket: [],
+      recent: [],
+      uniformity: [],
+      toolEvents: [],
+    };
+    const last = new Map<string, DetailRaw["byBucket"][number]>();
+    const tools = toolsOf(process);
+    for (let hour = start; hour <= to; hour++) {
+      const bucket = Math.floor((hour - from) / bucketHours);
+      for (const tool of tools) {
+        const result = simulateRun(tool, hour);
+        if (!result) continue;
+        const { run, step, method, wafers, scrap, values } = result;
+        data.production.push({ step, tool: tool.id, method, bucket, wafers, scrap });
+        const matches = toolId === null || toolId === tool.id;
+        if (matches && method !== null) {
+          data.uniformity.push({
+            method,
+            previous: bucket < 0,
+            total: values.uniformity,
+            count: 1,
+          });
+        }
+        for (const [metric, value] of Object.entries(values)) {
+          const row = { run, tool: tool.id, step, method, metric, value };
+          if (matches && bucket >= 0) {
+            last.set(`${method}/${metric}/${bucket}`, { ...row, bucket });
+          }
+          if (hour > to - 24) data.recent.push({ ...row, at: hour });
+        }
+      }
+    }
+    data.byBucket = [...last.values()];
+    data.toolEvents = tools.flatMap((tool) =>
+      simulateDetailToolEvents(tool, start, to),
+    );
+    return data;
+  },
+
+  async recentMaps({ process, step, tool: toolId, method, to, limit }) {
+    const tools = toolsOf(process).filter(
+      (tool) => tool.step === step && (toolId === null || tool.id === toolId),
+    );
+    const maps: RunMap[] = [];
+    for (let hour = to; hour > to - MAP_LOOKBACK_HOURS; hour--) {
+      for (const tool of tools) {
+        const run = simulateRun(tool, hour);
+        if (!run || (method !== null && run.method !== method)) continue;
+        const { run: id, defects, sites, at } = run;
+        maps.push({ run: id, tool: tool.id, method: run.method, at, defects, sites });
+        if (maps.length === limit) return maps;
+      }
+    }
+    return maps;
+  },
+};

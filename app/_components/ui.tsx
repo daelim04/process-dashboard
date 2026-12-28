@@ -1,0 +1,322 @@
+import Link from "next/link";
+import { acknowledgeAlarm } from "../actions";
+import type { Alarm, Tool } from "../_lib/common";
+import type { Level } from "../_lib/detail/metrics";
+import type { ToolState } from "../_lib/processes";
+import { SubmitButton } from "./submit-button";
+
+export const percent = (ratio: number, digits = 1) =>
+  `${(ratio * 100).toFixed(digits)}%`;
+export const count = (value: number) => value.toLocaleString("ko-KR");
+
+const TOOL_STATES: Record<
+  ToolState,
+  { label: string; icon: string; className: string }
+> = {
+  down: { label: "고장", icon: "✕", className: "bg-critical text-white" },
+  pm: { label: "정비", icon: "!", className: "bg-warning text-black" },
+  idle: { label: "대기", icon: "–", className: "bg-grid text-ink" },
+  run: { label: "가동", icon: "✓", className: "bg-good text-white" },
+};
+
+export function FilterGroup({
+  label,
+  children,
+}: {
+  label: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <nav aria-label={label} className="flex flex-wrap items-center gap-1">
+      <span className="mr-1 text-sm text-muted">{label}</span>
+      {children}
+    </nav>
+  );
+}
+
+export type Query = Record<string, string | null | undefined>;
+
+/** 값이 없는 항목은 주소에서 뺀다. */
+export function FilterLink({
+  active,
+  pathname = "/",
+  query,
+  children,
+}: {
+  active: boolean;
+  pathname?: string;
+  query: Query;
+  children: React.ReactNode;
+}) {
+  return (
+    <Link
+      href={{
+        pathname,
+        query: Object.fromEntries(Object.entries(query).filter(([, v]) => v)),
+      }}
+      scroll={false}
+      aria-current={active ? "true" : undefined}
+      className={`rounded-md px-3 py-1.5 text-sm ${
+        active ? "bg-ink font-medium text-page" : "hover:bg-grid"
+      }`}
+    >
+      {children}
+    </Link>
+  );
+}
+
+export function NoData() {
+  return (
+    <p className="rounded-lg border border-line bg-surface p-5 text-sm">
+      데이터베이스에 연결했지만 아직 실적 데이터가 없습니다. 샘플 데이터를
+      넣으려면 <code>npm run db:seed</code>를 실행하세요.
+    </p>
+  );
+}
+
+export function Stat({
+  label,
+  value,
+  delta,
+  deltaUnit = "%",
+  digits = 1,
+  lowerIsBetter = false,
+  note,
+  children,
+}: {
+  label: string;
+  value: string;
+  delta?: number | null;
+  deltaUnit?: string;
+  digits?: number;
+  lowerIsBetter?: boolean;
+  note?: string;
+  /** 카드 아래의 보조 그림 */
+  children?: React.ReactNode;
+}) {
+  const rounded = Number((delta ?? 0).toFixed(digits));
+  const improved = lowerIsBetter ? rounded < 0 : rounded > 0;
+  const tone =
+    rounded === 0 ? "text-muted" : improved ? "text-good-ink" : "text-bad-ink";
+  return (
+    <div className="flex min-h-[8.5rem] min-w-0 flex-col justify-between gap-1 rounded-lg border border-line bg-surface px-4 py-3 [@media(max-height:760px)]:min-h-0 [@media(max-height:760px)]:py-2">
+      <div className="text-base font-medium text-muted">{label}</div>
+      <div className="text-[2.75rem] leading-none font-semibold tracking-tight 2xl:text-6xl [@media(max-height:760px)]:text-4xl">
+        {value}
+      </div>
+      {children}
+      <div className="text-xs text-muted">
+        {typeof delta === "number" && (
+          <>
+            <span className={`text-sm font-medium ${tone}`}>
+              {rounded > 0 ? "▲ +" : rounded < 0 ? "▼ −" : ""}
+              {Math.abs(rounded).toFixed(digits)}
+              {deltaUnit}
+            </span>{" "}
+            직전 대비
+          </>
+        )}
+        {typeof delta === "number" && note && " · "}
+        {note}
+      </div>
+    </div>
+  );
+}
+
+/** 목표 눈금이 있는 수율 막대. 차이가 보이도록 목표 아래 구간만 확대한다. */
+export function Gauge({ value, target }: { value: number; target: number }) {
+  const floor = target - (1 - target) * 2;
+  const position = (ratio: number) =>
+    `${Math.min(100, Math.max(0, ((ratio - floor) / (1 - floor)) * 100))}%`;
+  return (
+    <div
+      className="relative h-2.5 rounded-full bg-grid"
+      role="img"
+      aria-label={`${percent(value, 2)}, 목표 ${percent(target, 0)}`}
+      title={`눈금 범위 ${percent(floor, 0)}–100% · 목표 ${percent(target, 0)}`}
+    >
+      <span className="block h-full rounded-full bg-accent" style={{ width: position(value) }} />
+      <span className="absolute -inset-y-1 w-0.5 bg-ink" style={{ left: position(target) }} />
+    </div>
+  );
+}
+
+const BAND: Record<ToolState, string> = {
+  run: "bg-good",
+  idle: "bg-axis",
+  pm: "bg-warning",
+  down: "bg-critical",
+};
+
+/** 지금 장비가 어떤 상태인지 대수 비율로 보여준다. */
+export function StateBand({ tools }: { tools: Pick<Tool, "state">[] }) {
+  const counts = (Object.keys(BAND) as ToolState[])
+    .map((state) => ({ state, n: tools.filter((t) => t.state === state).length }))
+    .filter(({ n }) => n > 0);
+  return (
+    <div>
+      <div className="flex h-2.5 gap-0.5 overflow-hidden rounded-full">
+        {counts.map(({ state, n }) => (
+          <span key={state} className={BAND[state]} style={{ flexGrow: n }} />
+        ))}
+      </div>
+      <div className="mt-1 text-xs text-muted">
+        {counts.map(({ state, n }) => `${TOOL_STATES[state].label} ${n}`).join(" · ")}
+      </div>
+    </div>
+  );
+}
+
+/** 미확인 알람의 심각도별 건수 */
+export function AlarmSplit({ alarms }: { alarms: Alarm[] }) {
+  const open = alarms.filter((alarm) => !alarm.acknowledged);
+  const critical = open.filter((alarm) => alarm.severity === "critical").length;
+  return (
+    <div className="flex gap-2 text-xs font-medium">
+      <span className="rounded bg-critical px-1.5 py-0.5 text-white">✕ 심각 {critical}</span>
+      <span className="rounded bg-warning px-1.5 py-0.5 text-black">
+        ! 경고 {open.length - critical}
+      </span>
+    </div>
+  );
+}
+
+/** onAcknowledge가 true를 반환하면 서버에 보내지 않고 화면에서만 확인 처리한다. */
+export function AlarmList({
+  alarms,
+  onAcknowledge,
+  className = "max-h-80",
+}: {
+  alarms: Alarm[];
+  onAcknowledge?: (id: string) => boolean;
+  className?: string;
+}) {
+  if (alarms.length === 0) {
+    return <p className="text-sm text-muted">발생한 알람이 없습니다.</p>;
+  }
+  return (
+    <ul className={`-my-3 divide-y divide-grid overflow-y-auto ${className}`}>
+      {alarms.map((alarm) => (
+        <li key={alarm.id} className="flex items-center gap-3 py-3">
+          <span
+            className={`shrink-0 rounded px-1.5 py-0.5 text-xs font-medium ${
+              alarm.severity === "critical"
+                ? "bg-critical text-white"
+                : "bg-warning text-black"
+            }`}
+          >
+            {alarm.severity === "critical" ? "✕ 심각" : "! 경고"}
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-medium">{alarm.title}</div>
+            <div className="mt-0.5 text-xs text-muted">
+              {alarm.detail} · {alarm.time}
+            </div>
+          </div>
+          {alarm.acknowledged ? (
+            <span className="shrink-0 text-xs text-muted">✓ 확인됨</span>
+          ) : (
+            <form
+              action={acknowledgeAlarm}
+              onSubmit={
+                onAcknowledge &&
+                ((event) => {
+                  if (onAcknowledge(alarm.id)) event.preventDefault();
+                })
+              }
+            >
+              <input type="hidden" name="id" value={alarm.id} />
+              <SubmitButton label={`${alarm.title} 알람 확인`}>확인</SubmitButton>
+            </form>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function StateBadge({
+  state,
+  compact = false,
+}: {
+  state: ToolState;
+  /** 좁은 화면에서는 아이콘만 보인다. */
+  compact?: boolean;
+}) {
+  const { label, icon, className } = TOOL_STATES[state];
+  return (
+    <span className="flex items-center gap-1.5 text-xs font-medium">
+      <span
+        aria-hidden
+        className={`flex size-4 items-center justify-center rounded-full text-[10px] font-bold ${className}`}
+      >
+        {icon}
+      </span>
+      <span className={compact ? "max-[1439px]:sr-only" : ""}>{label}</span>
+    </span>
+  );
+}
+
+export function ToolSummary({ tools }: { tools: Pick<Tool, "state">[] }) {
+  return (
+    <div className="flex flex-wrap gap-x-3 gap-y-1">
+      {(Object.keys(TOOL_STATES) as ToolState[]).map((state) => (
+        <span key={state} className="flex items-center gap-1.5 text-xs">
+          <StateBadge state={state} />
+          <span className="text-muted">
+            {tools.filter((tool) => tool.state === state).length}대
+          </span>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+const LEVELS: Record<Level, { label: string; icon: string; className: string }> = {
+  normal: { label: "정상", icon: "✓", className: "bg-good text-white" },
+  caution: { label: "주의", icon: "!", className: "bg-warning text-black" },
+  abnormal: { label: "이상", icon: "✕", className: "bg-critical text-white" },
+};
+
+export function LevelBadge({ level }: { level: Level }) {
+  const { label, icon, className } = LEVELS[level];
+  return (
+    <span
+      className={`shrink-0 rounded px-1.5 py-0.5 text-xs font-medium ${className}`}
+    >
+      {icon} {label}
+    </span>
+  );
+}
+
+/** 좁은 칸에 넣는 장비 목록. %는 가동률이다. */
+export function ToolTiles({
+  tools,
+}: {
+  tools: (Pick<Tool, "id" | "processName" | "state" | "uptime"> & { level?: Level })[];
+}) {
+  return (
+    <ul className="grid h-full auto-rows-fr grid-cols-2 gap-1.5 sm:grid-cols-3">
+      {tools.map((tool) => (
+        <li
+          key={tool.id}
+          className="flex min-w-0 flex-col justify-center rounded-md border border-line px-1.5 py-1"
+        >
+          <div className="flex items-center justify-between gap-1 whitespace-nowrap">
+            <span className="text-sm font-medium">{tool.id}</span>
+            <StateBadge state={tool.state} compact />
+          </div>
+          <div className="flex justify-between gap-1 text-[11px] whitespace-nowrap text-muted">
+            <span className="truncate" title={tool.processName}>
+              {tool.level && tool.level !== "normal" ? LEVELS[tool.level].label : tool.processName}
+            </span>
+            <span className="tabular-nums">
+              <span className="sr-only">가동률 </span>
+              {percent(tool.uptime, 0)}
+            </span>
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}

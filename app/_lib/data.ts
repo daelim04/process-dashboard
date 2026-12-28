@@ -1,122 +1,39 @@
+import {
+  chooseSource,
+  downAlarm,
+  finishAlarms,
+  formatTime,
+  groupTools,
+  HOUR,
+  timeline,
+  uptime,
+  type Alarm,
+  type AlarmDraft,
+  type PeriodId,
+  type SeriesPoint,
+  type Tool,
+  type ToolHistory,
+} from "./common.ts";
 import { postgresSource } from "./postgres.ts";
 import {
   LINE_YIELD_TARGET,
   PROCESS_YIELD_TARGET,
   PROCESSES,
   type ProcessId,
-  type ToolState,
 } from "./processes.ts";
 import { simulationSource } from "./simulation.ts";
 import type { DataSource, RawData } from "./source.ts";
 
-export type { ProcessId, ToolState };
+export type { ProcessId };
 
-const HOUR = 3_600_000;
-
-const PERIODS = {
-  "24h": { label: "최근 24시간", buckets: 24, hours: 1 },
-  "7d": { label: "최근 7일", buckets: 28, hours: 6 },
-  "30d": { label: "최근 30일", buckets: 30, hours: 24 },
-} as const;
-
-export type PeriodId = keyof typeof PERIODS;
-
-export const periodOptions = (Object.keys(PERIODS) as PeriodId[]).map((id) => ({
-  id,
-  label: PERIODS[id].label,
-}));
 export const processOptions = PROCESSES.map(({ id, name }) => ({ id, name }));
-
-export type SeriesPoint = { label: string; value: number; flagged?: boolean };
-export type Tool = {
-  id: string;
-  processName: string;
-  state: ToolState;
-  since: string;
-  uptime: number;
-};
-export type Alarm = {
-  id: string;
-  severity: "critical" | "warning";
-  title: string;
-  detail: string;
-  time: string;
-  at: number;
-  acknowledged: boolean;
-};
-
-export function parsePeriod(value: unknown): PeriodId {
-  return typeof value === "string" && Object.hasOwn(PERIODS, value)
-    ? (value as PeriodId)
-    : "24h";
-}
 
 export function parseProcess(value: unknown): ProcessId | null {
   return PROCESSES.find((p) => p.id === value)?.id ?? null;
 }
 
-function getSource(): DataSource {
-  if (process.env.DATABASE_URL) return postgresSource;
-  // 운영 환경에서 설정이 빠졌을 때 가짜 데이터를 보여주지 않는다.
-  if (process.env.NODE_ENV === "production") {
-    throw new Error("DATABASE_URL 환경 변수가 설정되지 않았습니다.");
-  }
-  return simulationSource;
-}
-
-const dateTimeFormat = new Intl.DateTimeFormat("ko-KR", {
-  timeZone: "Asia/Seoul",
-  month: "numeric",
-  day: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-});
-
-function formatTime(hour: number, dateOnly = false): string {
-  const parts = Object.fromEntries(
-    dateTimeFormat.formatToParts(hour * HOUR).map((p) => [p.type, p.value]),
-  );
-  const date = `${parts.month}/${parts.day}`;
-  return dateOnly ? date : `${date} ${parts.hour}:${parts.minute}`;
-}
-
-type ToolHistory = {
-  id: string;
-  process: ProcessId;
-  events: { state: ToolState; startedAt: number }[];
-};
-
-function groupTools(events: RawData["toolEvents"]): ToolHistory[] {
-  const tools = new Map<string, ToolHistory>();
-  for (const { tool, process, state, startedAt } of events) {
-    const history = tools.get(tool) ?? { id: tool, process, events: [] };
-    // 같은 상태가 연속으로 기록되면 처음 시작 시각을 유지한다.
-    if (history.events.at(-1)?.state !== state) {
-      history.events.push({ state, startedAt });
-    }
-    tools.set(tool, history);
-  }
-  const order = PROCESSES.map((p) => p.id);
-  return [...tools.values()].sort(
-    (a, b) =>
-      order.indexOf(a.process) - order.indexOf(b.process) ||
-      a.id.localeCompare(b.id),
-  );
-}
-
-/** [start, end) 중 가동 상태였던 비율 */
-function uptime(tools: ToolHistory[], start: number, end: number): number {
-  let running = 0;
-  for (const { events } of tools) {
-    events.forEach(({ state, startedAt }, i) => {
-      if (state !== "run") return;
-      const until = events[i + 1]?.startedAt ?? end;
-      running += Math.max(0, Math.min(until, end) - Math.max(startedAt, start));
-    });
-  }
-  return tools.length === 0 ? 0 : running / (tools.length * (end - start));
-}
+const getSource = (): DataSource =>
+  chooseSource(postgresSource, simulationSource);
 
 /** 조건에 맞는 구간의 실적 합계 */
 function summarize(
@@ -164,20 +81,13 @@ function isOutOfControl(id: ProcessId, value: number): boolean {
 async function listAlarms(
   source: DataSource,
   raw: RawData,
-  tools: ToolHistory[],
+  tools: ToolHistory<ProcessId>[],
 ): Promise<Alarm[]> {
-  const alarms: Omit<Alarm, "acknowledged" | "time">[] = [];
+  const alarms: AlarmDraft[] = [];
   for (const { id, name, spc } of PROCESSES) {
     for (const tool of tools) {
-      const last = tool.events.at(-1)!;
-      if (tool.process !== id || last.state !== "down") continue;
-      alarms.push({
-        id: `down-${tool.id}-${Math.round(last.startedAt * HOUR)}`,
-        severity: "critical",
-        title: `${tool.id} 장비 고장`,
-        detail: `${name} 공정 · 설비 정지 중`,
-        at: last.startedAt,
-      });
+      const alarm = tool.process === id ? downAlarm(tool, name) : null;
+      if (alarm) alarms.push(alarm);
     }
     for (const { process, at, value } of raw.spcRecent) {
       if (process !== id || !isOutOfControl(id, value)) continue;
@@ -190,29 +100,15 @@ async function listAlarms(
       });
     }
   }
-  if (alarms.length === 0) return [];
-
-  const acknowledged = await source.acknowledgedAlarms(alarms.map((a) => a.id));
-  return alarms
-    .map((alarm) => ({
-      ...alarm,
-      time: formatTime(alarm.at),
-      acknowledged: acknowledged.has(alarm.id),
-    }))
-    .sort(
-      (a, b) =>
-        Number(a.acknowledged) - Number(b.acknowledged) ||
-        a.severity.localeCompare(b.severity) ||
-        b.at - a.at,
-    );
+  return finishAlarms(source, alarms);
 }
 
-/** 현재 발생 중인 알람일 때만 확인 처리한다. */
-export async function acknowledgeActiveAlarm(id: string): Promise<void> {
+/** 현재 발생 중인 알람일 때만 확인 처리하고, 처리했는지 반환한다. */
+export async function acknowledgeActiveAlarm(id: string): Promise<boolean> {
   const dashboard = await getDashboard("24h", null);
-  if (dashboard?.alarms.some((alarm) => alarm.id === id)) {
-    await getSource().acknowledge(id);
-  }
+  if (!dashboard?.alarms.some((alarm) => alarm.id === id)) return false;
+  await getSource().acknowledge(id);
+  return true;
 }
 
 /** 아직 실적 데이터가 없으면 null을 반환한다. */
@@ -227,10 +123,8 @@ export async function getDashboard(
   ]);
   if (to === null) return null;
 
-  const period = PERIODS[periodId];
-  const totalHours = period.buckets * period.hours;
-  const from = to - totalHours + 1;
-  const end = to + 1;
+  const { periodLabel, bucketCount, bucketHours, totalHours, from, end, labels } =
+    timeline(periodId, to);
   const selected = PROCESSES.filter(
     (p) => processId === null || p.id === processId,
   );
@@ -240,10 +134,13 @@ export async function getDashboard(
     processes: ids,
     from,
     to,
-    bucketHours: period.hours,
-    bucketCount: period.buckets,
+    bucketHours,
+    bucketCount,
   });
-  const tools = groupTools(raw.toolEvents);
+  const tools = groupTools(
+    raw.toolEvents,
+    PROCESSES.map((p) => p.id),
+  );
 
   const current = {
     ...summarize(raw, ids, (bucket) => bucket >= 0),
@@ -255,15 +152,10 @@ export async function getDashboard(
       ? null
       : { ...previousTotals, uptime: uptime(tools, from - totalHours, from) };
 
-  // 구간의 끝 시각을 라벨로 쓴다.
-  const labels = Array.from({ length: period.buckets }, (_, i) =>
-    formatTime(from + (i + 1) * period.hours, period.hours === 24),
-  );
-
   return {
     simulated,
     dataTime: formatTime(end),
-    periodLabel: period.label,
+    periodLabel,
     yieldTarget: processId === null ? LINE_YIELD_TARGET : PROCESS_YIELD_TARGET,
     current,
     previous,

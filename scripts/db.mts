@@ -11,6 +11,11 @@ import {
   simulateToolEvents,
   simulateWip,
 } from "../app/_lib/simulation.ts";
+import {
+  DETAIL_TOOLS,
+  simulateDetailToolEvents,
+  simulateRun,
+} from "../app/_lib/detail/simulation.ts";
 
 const SEED_HOURS = 61 * 24;
 const mode = process.argv[2] ?? "setup";
@@ -30,8 +35,59 @@ await client.connect();
 async function clearData() {
   await client.query(
     `truncate hourly_production, hourly_scrap, spc_measurements, tool_events,
-              tools, process_wip, alarm_acknowledgements, dashboard_meta`,
+              tools, process_wip, alarm_acknowledgements, dashboard_meta,
+              process_runs, run_measurements, run_defects, run_thickness_maps`,
   );
+}
+
+async function seedRuns(from: number, to: number): Promise<number> {
+  const runs = DETAIL_TOOLS.flatMap((tool) =>
+    Array.from({ length: to - from + 1 }, (_, i) => simulateRun(tool, from + i)),
+  ).filter((run) => run !== null);
+  const values = runs.flatMap((r) =>
+    Object.entries(r.values).map(([metric, value]) => ({ run: r.run, metric, value })),
+  );
+  const defects = runs.flatMap((r) => r.defects.map((d) => ({ run: r.run, ...d })));
+  const maps = runs.filter((r) => r.sites !== null);
+
+  await client.query(
+    `insert into process_runs
+       (run_id, process_id, step, tool_id, method, finished_at, wafers_in, scrap)
+     select * from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
+                          $6::timestamptz[], $7::int[], $8::int[])`,
+    [
+      runs.map((r) => r.run),
+      runs.map((r) => r.process),
+      runs.map((r) => r.step),
+      runs.map((r) => r.tool),
+      runs.map((r) => r.method),
+      runs.map((r) => timestamp(r.at)),
+      runs.map((r) => r.wafers),
+      runs.map((r) => r.scrap),
+    ],
+  );
+  await client.query(
+    `insert into run_measurements (run_id, metric, value)
+     select * from unnest($1::text[], $2::text[], $3::float8[])`,
+    [values.map((v) => v.run), values.map((v) => v.metric), values.map((v) => v.value)],
+  );
+  await client.query(
+    `insert into run_defects (run_id, x, y, kind)
+     select * from unnest($1::text[], $2::float8[], $3::float8[], $4::text[])`,
+    [
+      defects.map((d) => d.run),
+      defects.map((d) => d.x),
+      defects.map((d) => d.y),
+      defects.map((d) => d.kind),
+    ],
+  );
+  // unnest는 2차원 배열을 모두 펼치므로 행마다 배열 리터럴로 넘긴다.
+  await client.query(
+    `insert into run_thickness_maps (run_id, sites)
+     select run_id, sites::float8[] from unnest($1::text[], $2::text[]) as t (run_id, sites)`,
+    [maps.map((r) => r.run), maps.map((r) => `{${r.sites!.join(",")}}`)],
+  );
+  return runs.length;
 }
 
 async function seed() {
@@ -62,7 +118,15 @@ async function seed() {
       }
     }
   });
-  const events = PROCESSES.flatMap((_, i) => simulateToolEvents(i, from, to));
+  const events: { tool: string; process: string; state: string; startedAt: number }[] = [
+    ...PROCESSES.flatMap((_, i) => simulateToolEvents(i, from, to)),
+    ...DETAIL_TOOLS.flatMap((tool) =>
+      simulateDetailToolEvents(tool, from, to).map((e) => ({
+        ...e,
+        process: tool.process,
+      })),
+    ),
+  ];
   const tools = new Map(events.map((e) => [e.tool, e.process]));
 
   await client.query(
@@ -97,11 +161,12 @@ async function seed() {
     `insert into process_wip (process_id, wafers) select * from unnest($1::text[], $2::int[])`,
     [PROCESSES.map((p) => p.id), PROCESSES.map((_, i) => simulateWip(i, to))],
   );
+  const runCount = await seedRuns(from, to);
   await client.query(
     `insert into dashboard_meta (key, value) values ('simulated', 'true')`,
   );
   console.log(
-    `시뮬레이션 데이터 입력 완료: 실적 ${production.hour.length}행, 불량 ${scrap.hour.length}행, 장비 이력 ${events.length}행`,
+    `시뮬레이션 데이터 입력 완료: 실적 ${production.hour.length}행, 불량 ${scrap.hour.length}행, 장비 이력 ${events.length}행, 상세 공정 처리 ${runCount}건`,
   );
 }
 
@@ -119,7 +184,8 @@ try {
                 or exists (select 1 from hourly_scrap)
                 or exists (select 1 from spc_measurements)
                 or exists (select 1 from tools)
-                or exists (select 1 from process_wip) as has_data`,
+                or exists (select 1 from process_wip)
+                or exists (select 1 from process_runs) as has_data`,
     );
     // 시뮬레이션 표시가 없는 데이터는 실제 데이터로 보고 절대 지우지 않는다.
     if (rows[0].has_data && !rows[0].simulated) {

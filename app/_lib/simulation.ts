@@ -43,7 +43,7 @@ const PROFILES: Record<
 };
 
 /** 정수 키들로부터 [0, 1) 난수를 결정적으로 만든다. */
-function rand(...keys: number[]): number {
+export function rand(...keys: number[]): number {
   let h = 0x9e3779b9;
   for (const key of keys) {
     h = Math.imul(h ^ key, 0x85ebca6b);
@@ -53,7 +53,7 @@ function rand(...keys: number[]): number {
   return (h >>> 0) / 4294967296;
 }
 
-function toolState(process: number, tool: number, hour: number): ToolState {
+export function toolState(process: number, tool: number, hour: number): ToolState {
   const r = rand(1, process, tool, Math.floor(hour / STATE_BLOCK_HOURS));
   if (r < 0.04) return "down";
   if (r < 0.1) return "pm";
@@ -95,23 +95,35 @@ export function simulateHour(process: number, hour: number) {
   return { moves, scrap, spcValue: spc.value };
 }
 
-/** [from, to] 구간의 장비 상태 변경 이력. 첫 상태는 실제로 시작된 시각까지 거슬러 올라간다. */
+/** 장비 한 대의 [from, to] 구간 상태 변경 이력. 첫 상태는 실제로 시작된 시각까지 거슬러 올라간다. */
+export function toolStateEvents(
+  process: number,
+  tool: number,
+  from: number,
+  to: number,
+): { state: ToolState; startedAt: number }[] {
+  let start = Math.floor(from / STATE_BLOCK_HOURS) * STATE_BLOCK_HOURS;
+  let state = toolState(process, tool, start);
+  while (toolState(process, tool, start - 1) === state) {
+    start -= STATE_BLOCK_HOURS;
+  }
+  const events = [{ state, startedAt: start }];
+  for (let hour = start; hour <= to; hour += STATE_BLOCK_HOURS) {
+    const next = toolState(process, tool, hour);
+    if (next === state) continue;
+    state = next;
+    events.push({ state, startedAt: hour });
+  }
+  return events;
+}
+
 export function simulateToolEvents(process: number, from: number, to: number) {
   const { id } = PROCESSES[process];
   const events: RawData["toolEvents"] = [];
   for (let tool = 0; tool < TOOLS_PER_PROCESS; tool++) {
-    let start = Math.floor(from / STATE_BLOCK_HOURS) * STATE_BLOCK_HOURS;
-    let state = toolState(process, tool, start);
-    while (toolState(process, tool, start - 1) === state) {
-      start -= STATE_BLOCK_HOURS;
-    }
     const name = `${PROFILES[id].toolPrefix}-0${tool + 1}`;
-    events.push({ tool: name, process: id, state, startedAt: start });
-    for (let hour = start; hour <= to; hour += STATE_BLOCK_HOURS) {
-      const next = toolState(process, tool, hour);
-      if (next === state) continue;
-      state = next;
-      events.push({ tool: name, process: id, state, startedAt: hour });
+    for (const event of toolStateEvents(process, tool, from, to)) {
+      events.push({ tool: name, process: id, ...event });
     }
   }
   return events;

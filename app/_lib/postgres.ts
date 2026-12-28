@@ -19,14 +19,14 @@ function getPool(): Pool {
   return store.dashboardPool;
 }
 
-async function query<Row extends QueryResultRow>(
+export async function query<Row extends QueryResultRow>(
   text: string,
   values: unknown[] = [],
 ): Promise<Row[]> {
   return (await getPool().query<Row>(text, values)).rows;
 }
 
-const timestamp = (hour: number) => new Date(hour * 3_600_000).toISOString();
+export const timestamp = (hour: number) => new Date(hour * 3_600_000).toISOString();
 
 export const postgresSource: DataSource = {
   async isSimulated() {

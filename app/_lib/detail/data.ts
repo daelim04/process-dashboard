@@ -1,0 +1,480 @@
+import {
+  chooseSource,
+  downAlarm,
+  finishAlarms,
+  formatTime,
+  groupTools,
+  timeline,
+  uptime,
+  type AlarmDraft,
+  type PeriodId,
+  type SeriesPoint,
+  type Tool,
+} from "../common.ts";
+import { predictThickness } from "./deal-grove.ts";
+import {
+  DETAIL_YIELD_TARGETS,
+  levelOf,
+  METHODS,
+  OXIDATION_METRICS,
+  OXIDATION_STEP,
+  RECIPES,
+  WAFER_STEPS,
+  ZONE_METRICS,
+  type DetailProcessId,
+  type Level,
+  type Method,
+  type Metric,
+  type WaferStepId,
+} from "./metrics.ts";
+import { detailPostgresSource } from "./postgres.ts";
+import { detailSimulationSource } from "./simulation.ts";
+import type { DetailRaw, DetailSource, RunMap } from "./source.ts";
+
+const MAP_CHOICES = 6;
+
+export type DetailFilters = {
+  period: PeriodId;
+  tool: string | null;
+  run: string | null;
+};
+export type MetricSeries = {
+  key: string;
+  metric: Metric;
+  group: string;
+  points: SeriesPoint[];
+  references: { label: string; value: number }[];
+};
+export type DetailTool = Tool & { step: string; level: Level };
+export type BarRow = {
+  id: string;
+  name: string;
+  wafers: number;
+  scrap: number;
+  output: number;
+  defectRate: number;
+};
+export type LotRecord = {
+  id: string;
+  tool: string;
+  step: string;
+  time: string;
+  level: Level;
+};
+const RECENT_LOTS = 60;
+
+export type MapChoice = Omit<RunMap, "at"> & { time: string };
+
+const getSource = (): DetailSource =>
+  chooseSource(detailPostgresSource, detailSimulationSource);
+
+export function parseStep(value: unknown): WaferStepId | null {
+  return WAFER_STEPS.find((step) => step.id === value)?.id ?? null;
+}
+
+export function parseMethod(value: unknown): Method | null {
+  return METHODS.find((method) => method === value) ?? null;
+}
+
+export const parseText = (value: unknown): string | null =>
+  typeof value === "string" && value !== "" ? value : null;
+
+function findMetric(step: string, method: Method | null, id: string) {
+  const metrics: readonly Metric[] | undefined =
+    method === null
+      ? WAFER_STEPS.find((s) => s.id === step)?.metrics
+      : OXIDATION_METRICS[method];
+  return metrics?.find((metric) => metric.id === id);
+}
+
+const formatValue = ({ digits, unit }: Metric, value: number) =>
+  `${value.toFixed(digits)} ${unit}`;
+
+function worst(levels: Level[]): Level {
+  return levels.includes("abnormal")
+    ? "abnormal"
+    : levels.includes("caution")
+      ? "caution"
+      : "normal";
+}
+
+/** 단계별 수율의 곱, 마지막 단계의 양품 매수, 처리 매수 대비 불량률 */
+function summarize(rows: DetailRaw["production"], steps: string[]) {
+  const parts = steps.map((step) => {
+    const own = rows.filter((row) => row.step === step);
+    const wafers = own.reduce((total, row) => total + row.wafers, 0);
+    const scrap = own.reduce((total, row) => total + row.scrap, 0);
+    return { wafers, scrap };
+  });
+  const wafers = parts.reduce((total, p) => total + p.wafers, 0);
+  const scrap = parts.reduce((total, p) => total + p.scrap, 0);
+  const last = parts.at(-1);
+  return {
+    wafers,
+    output: last ? last.wafers - last.scrap : 0,
+    defectRate: wafers === 0 ? 0 : scrap / wafers,
+    yield: parts.reduce(
+      (product, p) => (p.wafers === 0 ? product : product * (1 - p.scrap / p.wafers)),
+      1,
+    ),
+  };
+}
+
+function barRow(id: string, name: string, rows: DetailRaw["production"]): BarRow {
+  const wafers = rows.reduce((total, row) => total + row.wafers, 0);
+  const scrap = rows.reduce((total, row) => total + row.scrap, 0);
+  return {
+    id,
+    name,
+    wafers,
+    scrap,
+    output: wafers - scrap,
+    defectRate: wafers === 0 ? 0 : scrap / wafers,
+  };
+}
+
+function toSeries(
+  metric: Metric,
+  key: string,
+  group: string,
+  rows: DetailRaw["byBucket"],
+  labels: string[],
+): MetricSeries {
+  const { center, sigma, upperOnly, digits } = metric;
+  const limit = (value: number) => Number(value.toFixed(digits + 1));
+  return {
+    key,
+    metric,
+    group,
+    points: rows
+      .filter((row) => row.metric === metric.id)
+      .sort((a, b) => a.bucket - b.bucket)
+      .map(({ bucket, value }) => ({
+        label: labels[bucket],
+        value,
+        flagged: levelOf(metric, value) === "abnormal",
+      })),
+    references: [
+      { label: "UCL", value: limit(center + 3 * sigma) },
+      { label: "CL", value: center },
+      ...(upperOnly ? [] : [{ label: "LCL", value: limit(center - 3 * sigma) }]),
+    ],
+  };
+}
+
+async function loadDetail(
+  process: DetailProcessId,
+  filters: DetailFilters,
+  steps: readonly { id: string; name: string }[],
+  selectedStep: string | null,
+  method: Method | null,
+) {
+  const source = getSource();
+  const [to, simulated] = await Promise.all([
+    source.latestHour(process),
+    source.isSimulated(),
+  ]);
+  if (to === null) return null;
+
+  const range = timeline(filters.period, to);
+  const { from, end, totalHours, bucketHours, bucketCount, labels } = range;
+  const raw = await source.load({
+    process,
+    tool: filters.tool,
+    from,
+    to,
+    bucketHours,
+    bucketCount,
+  });
+
+  const stepName = (id: string) => steps.find((s) => s.id === id)?.name ?? "미지정";
+  const allTools = groupTools(
+    raw.toolEvents.map((event) => ({ ...event, process: event.step ?? "" })),
+    steps.map((s) => s.id),
+  );
+  // 선택한 단계에 없는 장비는 무시하지 않고 빈 결과로 보여준다.
+  const inStep = (step: string) => selectedStep === null || step === selectedStep;
+  const tools = allTools.filter(
+    (tool) =>
+      inStep(tool.process) && (filters.tool === null || tool.id === filters.tool),
+  );
+  const matches = (row: { step: string; tool: string; method: Method | null }) =>
+    inStep(row.step) &&
+    (filters.tool === null || row.tool === filters.tool) &&
+    (method === null || row.method === method);
+
+  // 장비별 최근 24시간 내 마지막 처리로 상태를 판정한다.
+  const latestRuns = new Map<string, { run: string; at: number }>();
+  for (const { tool, run, at } of raw.recent) {
+    const latest = latestRuns.get(tool);
+    if (!latest || at > latest.at) latestRuns.set(tool, { run, at });
+  }
+  const levels = new Map(
+    allTools.map((tool) => {
+      const run = latestRuns.get(tool.id)?.run;
+      const measured = raw.recent
+        .filter((row) => row.run === run)
+        .map((row): Level => {
+          const metric = findMetric(row.step, row.method, row.metric);
+          return metric ? levelOf(metric, row.value) : "normal";
+        });
+      const down = tool.events.at(-1)!.state === "down";
+      return [tool.id, down ? "abnormal" : worst(measured)] as const;
+    }),
+  );
+
+  const drafts: AlarmDraft[] = tools
+    .map((tool) => downAlarm(tool, stepName(tool.process)))
+    .filter((alarm) => alarm !== null);
+  for (const row of raw.recent) {
+    if (!matches(row)) continue;
+    const metric = findMetric(row.step, row.method, row.metric);
+    if (!metric || levelOf(metric, row.value) !== "abnormal") continue;
+    drafts.push({
+      id: `run-${row.run}-${metric.id}`,
+      severity: "warning",
+      title: `${metric.name} 관리한계 이탈`,
+      detail: `${stepName(row.step)} · ${row.tool} · ${formatValue(metric, row.value)}`,
+      at: row.at,
+    });
+  }
+
+  const production = raw.production.filter(matches);
+  const currentRows = production.filter((row) => row.bucket >= 0);
+  const previousRows = production.filter((row) => row.bucket < 0);
+  const usedSteps = steps
+    .map((s) => s.id)
+    .filter((id) => inStep(id) && (filters.tool === null || tools.some((t) => t.process === id)));
+  const previousTotals = summarize(previousRows, usedSteps);
+
+  const [maps, alarms] = await Promise.all([
+    process === "oxidation"
+      ? source.recentMaps({
+          process,
+          step: OXIDATION_STEP,
+          tool: filters.tool,
+          method,
+          to,
+          limit: MAP_CHOICES,
+        })
+      : [],
+    finishAlarms(source, drafts),
+  ]);
+  const choices = maps.map(({ at, ...map }): MapChoice => ({
+    ...map,
+    time: formatTime(at),
+  }));
+
+  const toDetailTool = (tool: (typeof allTools)[number]): DetailTool => {
+    const last = tool.events.at(-1)!;
+    return {
+      id: tool.id,
+      step: tool.process,
+      processName: stepName(tool.process),
+      state: last.state,
+      since: formatTime(last.startedAt),
+      uptime: uptime([tool], from, end),
+      level: levels.get(tool.id)!,
+    };
+  };
+
+  // 최근 24시간의 처리를 새 것부터. 판정은 측정값 중 가장 나쁜 것을 따른다.
+  const runs = new Map<string, DetailRaw["recent"]>();
+  for (const row of raw.recent) {
+    if (!matches(row)) continue;
+    runs.set(row.run, [...(runs.get(row.run) ?? []), row]);
+  }
+  const recentLots = [...runs]
+    .sort(([, a], [, b]) => b[0].at - a[0].at)
+    .slice(0, RECENT_LOTS)
+    .map(([run, rows]): LotRecord => ({
+      id: run,
+      tool: rows[0].tool,
+      step: stepName(rows[0].step),
+      time: formatTime(rows[0].at),
+      level: worst(
+        rows.map((row) => {
+          const metric = findMetric(row.step, row.method, row.metric);
+          return metric ? levelOf(metric, row.value) : "normal";
+        }),
+      ),
+    }));
+
+  return {
+    raw,
+    recentLots,
+    currentRows,
+    allTools: allTools.map(toDetailTool),
+    periodHours: totalHours,
+    usedSteps,
+    labels,
+    view: {
+      simulated,
+      dataTime: formatTime(end),
+      periodLabel: range.periodLabel,
+      toolOptions: allTools
+        .filter((tool) => inStep(tool.process))
+        .map((tool) => tool.id),
+      current: {
+        ...summarize(currentRows, usedSteps),
+        uptime: uptime(tools, from, end),
+      },
+      previous:
+        previousTotals.wafers === 0
+          ? null
+          : { ...previousTotals, uptime: uptime(tools, from - totalHours, from) },
+      tools: tools.map(toDetailTool),
+      alarms,
+      maps: choices,
+      selectedMap: choices.find((map) => map.run === filters.run) ?? choices[0] ?? null,
+    },
+  };
+}
+
+/** 아직 실적 데이터가 없으면 null을 반환한다. */
+export async function getWaferDetail(
+  filters: DetailFilters,
+  stepId: WaferStepId | null,
+) {
+  const detail = await loadDetail("wafer", filters, WAFER_STEPS, stepId, null);
+  if (!detail) return null;
+  const { raw, recentLots, currentRows, allTools, periodHours, usedSteps, labels, view } =
+    detail;
+  const used = WAFER_STEPS.filter((step) => usedSteps.includes(step.id));
+  return {
+    ...view,
+    yieldTarget:
+      used.length === 1 ? DETAIL_YIELD_TARGETS.step : DETAIL_YIELD_TARGETS.wafer,
+    periodHours,
+    // 공정 흐름과 전체 장비 상태는 필터와 관계없이 모든 장비를 보여준다.
+    allTools,
+    recentLots,
+    toolBars: allTools.map(({ id }) =>
+      barRow(id, id, currentRows.filter((row) => row.tool === id)),
+    ),
+    bars: used.map(({ id, name }) =>
+      barRow(id, name, currentRows.filter((row) => row.step === id)),
+    ),
+    series: used.flatMap((step) =>
+      step.metrics.map((metric) =>
+        toSeries(metric, metric.id, step.name, raw.byBucket, labels),
+      ),
+    ),
+  };
+}
+
+type PredictionPoint = { label: string; actual: number; predicted: number };
+
+function predictions(
+  method: Method,
+  rows: DetailRaw["byBucket"],
+  labels: string[],
+): PredictionPoint[] {
+  // 구간의 마지막 처리에서 조건과 두께가 모두 측정된 경우만 비교한다.
+  const runs = new Map<string, { bucket: number; values: Map<string, number> }>();
+  for (const { run, bucket, metric, value } of rows) {
+    const entry = runs.get(run) ?? { bucket, values: new Map() };
+    entry.values.set(metric, value);
+    runs.set(run, entry);
+  }
+  return [...runs.values()]
+    .sort((a, b) => a.bucket - b.bucket)
+    .flatMap(({ bucket, values }) => {
+      const zones = ZONE_METRICS.map((id) => values.get(id));
+      const minutes = values.get("process_time");
+      const kPa = values.get("pressure");
+      const actual = values.get("oxide_thickness");
+      if (
+        zones.includes(undefined) ||
+        minutes === undefined ||
+        kPa === undefined ||
+        actual === undefined
+      ) {
+        return [];
+      }
+      const celsius =
+        zones.reduce<number>((total, zone) => total + zone!, 0) / zones.length;
+      const predicted = predictThickness({ method, celsius, minutes, kPa });
+      return [{ label: labels[bucket], actual, predicted }];
+    });
+}
+
+/** 아직 실적 데이터가 없으면 null을 반환한다. */
+export async function getOxidationDetail(
+  filters: DetailFilters,
+  methodId: Method | null,
+) {
+  const detail = await loadDetail(
+    "oxidation",
+    filters,
+    [{ id: OXIDATION_STEP, name: "산화" }],
+    null,
+    methodId,
+  );
+  if (!detail) return null;
+  const { raw, currentRows, labels, view } = detail;
+  const methods = METHODS.filter((id) => methodId === null || id === methodId);
+
+  const uniformity = (previous: boolean) => {
+    const rows = raw.uniformity.filter(
+      (row) => row.previous === previous && methods.includes(row.method),
+    );
+    const count = rows.reduce((total, row) => total + row.count, 0);
+    return count === 0
+      ? null
+      : rows.reduce((total, row) => total + row.total, 0) / count;
+  };
+
+  return {
+    ...view,
+    yieldTarget: DETAIL_YIELD_TARGETS.oxidation,
+    uniformity: { current: uniformity(false), previous: uniformity(true) },
+    bars: view.tools.map(({ id }) =>
+      barRow(id, id, currentRows.filter((row) => row.tool === id)),
+    ),
+    methods: methods.map((id) => {
+      const rows = raw.byBucket.filter((row) => row.method === id);
+      const series = OXIDATION_METRICS[id].map((metric) =>
+        toSeries(metric, `${id}-${metric.id}`, RECIPES[id].name, rows, labels),
+      );
+      const compared = predictions(id, rows, labels);
+      const thickness = series.find((s) => s.metric.id === "oxide_thickness")!;
+      const flagged = new Set(
+        thickness.points.filter((p) => p.flagged).map((p) => p.label),
+      );
+      return {
+        id,
+        recipe: RECIPES[id],
+        series: series.filter((s) => s !== thickness),
+        thickness: {
+          ...thickness,
+          points: compared.map(({ label, actual }): SeriesPoint => ({
+            label,
+            value: actual,
+            flagged: flagged.has(label),
+          })),
+          predicted: compared.map((p) => p.predicted),
+          meanError:
+            compared.length === 0
+              ? null
+              : compared.reduce(
+                  (total, p) => total + Math.abs(p.actual - p.predicted) / p.actual,
+                  0,
+                ) / compared.length,
+        },
+      };
+    }),
+  };
+}
+
+/** 두 상세 화면에서 현재 발생 중인 알람일 때만 확인 처리한다. */
+export async function acknowledgeActiveDetailAlarm(id: string): Promise<void> {
+  const filters: DetailFilters = { period: "24h", tool: null, run: null };
+  const details = await Promise.all([
+    getWaferDetail(filters, null),
+    getOxidationDetail(filters, null),
+  ]);
+  if (details.some((d) => d?.alarms.some((alarm) => alarm.id === id))) {
+    await getSource().acknowledge(id);
+  }
+}
