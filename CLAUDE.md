@@ -16,21 +16,26 @@
 
 - 가짜 데이터는 `lib/mock.ts`가 아니라 `app/_lib/simulation.ts`, `app/_lib/detail/simulation.ts`에 있다.
 - 테마 색에 `panel`, `warn`은 없다. `page`, `surface`, `ink`, `muted`, `grid`, `axis`, `line`, `accent`, `series-2`~`series-6`, `good`, `warning`, `critical`, `menu`를 쓴다. 밝은·어두운 화면 값을 함께 정의한다.
-- DB는 Prisma가 아니라 `pg`와 `db/schema.sql`을 쓴다. 배포는 Neon + Vercel (README 참고).
+- DB는 Prisma 7 + Supabase PostgreSQL을 쓴다. 배포는 Vercel (README 참고). Prisma는 7.x를 유지한다. 버전 없이 설치하면 8.x가 들어온다.
 
 ### 명령
-- `npm run dev` : `.env.local`이 없으면 시뮬레이션 데이터로, 로그인 없이 동작
+- `npm run dev` : `.env`에 `DATABASE_URL`이 없으면 시뮬레이션 데이터로, 로그인 없이 동작
 - 작업 후 확인: `npx tsc --noEmit`, `npm run lint`, 브라우저에서 화면 확인
-- `npm run db:setup` / `db:seed` / `db:clear-seed` : `db:seed`와 `db:clear-seed`는 DB의 샘플 데이터를 지우므로 실행 전에 물어볼 것
+- `npm run db:migrate` : 스키마를 바꾼 뒤 마이그레이션 생성 / `npm run db:deploy` : 마이그레이션 적용
+- `npm run db:seed` / `db:clear-seed` : DB의 샘플 데이터와 알람 확인 기록을 지우므로 실행 전에 물어볼 것
 
 ### 구조
 - 화면: `/`(종합, `?process=`), `/wafer`(`?step=`, `?tool=`), `/oxidation`(`?method=`, `?tool=`). 공통 `?period=`
 - `app/_components/`: `page-shell`(왼쪽 메뉴 + 본문), `side-menu`(8대 공정 메뉴), `panel`(카드·탭), `donut`, `line-chart`, `ui`(KPI `Stat`, 알람, 장비 목록)
 - `app/_lib/`: `data.ts`(종합), `detail/data.ts`(웨이퍼·산화), `detail/live.ts`(웨이퍼 실시간 목업)
+- `prisma/schema.prisma`, `prisma/migrations/`, `prisma.config.ts`. 생성 코드 `app/_lib/generated/`는 커밋하지 않는다(`npx prisma generate`).
+- DB 접속은 `app/_lib/prisma.ts`에서만 만든다. 단순 조회는 Prisma 모델 API, 집계는 `postgres.ts`의 `query()`(값은 반드시 바인딩).
 - 공정 기준은 `app/_lib/processes.ts`, `app/_lib/detail/metrics.ts`에서만 수정한다. 현재 값은 임의 기본값이다.
 - `scripts/db.mts`가 직접 불러오는 `app/_lib` 파일은 import 경로에 `.ts` 확장자를 붙인다.
 
 ### 데이터
+- 새 테이블은 마이그레이션 SQL에 `ENABLE ROW LEVEL SECURITY`를 직접 넣는다. 빠지면 Supabase 공개 API로 노출될 수 있다. CHECK 제약도 SQL에 직접 적는다.
+- 연결 문자열과 비밀번호는 `.env`에만 두고 출력하거나 커밋하지 않는다.
 - 실제 데이터에는 목업 실적을 섞지 않는다. 실시간 목업은 시뮬레이션 데이터일 때만 돈다.
 - 운영 환경에서 환경 변수가 없으면 가짜 데이터나 로그인 생략 대신 오류를 낸다.
 - 데이터를 읽거나 바꾸기 직전에 `requireSession()`을 호출한다.

@@ -1,39 +1,20 @@
-import { Pool, type QueryResultRow } from "pg";
+import { getPrisma } from "./prisma.ts";
+import type { ProcessId } from "./processes.ts";
 import type { DataSource, LoadOptions, RawData } from "./source.ts";
 
-const store = globalThis as typeof globalThis & { dashboardPool?: Pool };
-
-function getPool(): Pool {
-  if (!store.dashboardPool) {
-    store.dashboardPool = new Pool({
-      connectionString: process.env.DATABASE_URL,
-      max: 6,
-      idleTimeoutMillis: 5_000,
-      connectionTimeoutMillis: 10_000,
-    });
-    // 유휴 연결이 끊겨도 서버 프로세스가 죽지 않게 한다. 다음 쿼리에서 다시 연결된다.
-    store.dashboardPool.on("error", (error) => {
-      console.error("Postgres 유휴 연결 오류:", error.message);
-    });
-  }
-  return store.dashboardPool;
-}
-
-export async function query<Row extends QueryResultRow>(
-  text: string,
-  values: unknown[] = [],
-): Promise<Row[]> {
-  return (await getPool().query<Row>(text, values)).rows;
+/** 구간 집계처럼 Prisma 모델 API로 표현하기 어려운 조회에 쓴다. 값은 반드시 values로 넘긴다. */
+export function query<Row>(text: string, values: unknown[] = []): Promise<Row[]> {
+  return getPrisma().$queryRawUnsafe<Row[]>(text, ...values);
 }
 
 export const timestamp = (hour: number) => new Date(hour * 3_600_000).toISOString();
 
 export const postgresSource: DataSource = {
   async isSimulated() {
-    const rows = await query(
-      `select 1 from dashboard_meta where key = 'simulated'`,
-    );
-    return rows.length > 0;
+    const meta = await getPrisma().dashboardMeta.findUnique({
+      where: { key: "simulated" },
+    });
+    return meta !== null;
   },
 
   async latestHour() {
@@ -58,7 +39,7 @@ export const postgresSource: DataSource = {
           `select process_id as process, ${bucketOf("hour")} as bucket,
                   sum(moves)::int as moves
              from hourly_production
-            where process_id = any($1::text[]) and hour >= $4 and hour < $5
+            where process_id = any($1::text[]) and hour >= $4::timestamptz and hour < $5::timestamptz
             group by 1, 2`,
           [processes, origin, bucketSeconds, start, end],
         ),
@@ -66,7 +47,7 @@ export const postgresSource: DataSource = {
           `select process_id as process, ${bucketOf("hour")} as bucket,
                   defect, sum(wafers)::int as count
              from hourly_scrap
-            where process_id = any($1::text[]) and hour >= $4 and hour < $5
+            where process_id = any($1::text[]) and hour >= $4::timestamptz and hour < $5::timestamptz
             group by 1, 2, 3`,
           [processes, origin, bucketSeconds, start, end],
         ),
@@ -76,7 +57,7 @@ export const postgresSource: DataSource = {
                           value, measured_at
                      from spc_measurements
                     where process_id = any($1::text[])
-                      and measured_at >= $2 and measured_at < $4) samples
+                      and measured_at >= $2::timestamptz and measured_at < $4::timestamptz) samples
             order by process, bucket, measured_at desc`,
           [processes, origin, bucketSeconds, end],
         ),
@@ -85,7 +66,7 @@ export const postgresSource: DataSource = {
                   (extract(epoch from measured_at) / 3600)::float8 as at
              from spc_measurements
             where process_id = any($1::text[])
-              and measured_at >= $2 and measured_at < $3`,
+              and measured_at >= $2::timestamptz and measured_at < $3::timestamptz`,
           [processes, timestamp(to - 23), end],
         ),
         query<RawData["toolEvents"][number]>(
@@ -94,35 +75,45 @@ export const postgresSource: DataSource = {
              from tools t
              join tool_events e on e.tool_id = t.id
             where t.process_id = any($1::text[])
-              and e.started_at < $3
+              and e.started_at < $3::timestamptz
               and e.started_at >= coalesce(
                     (select max(p.started_at) from tool_events p
-                      where p.tool_id = t.id and p.started_at <= $2), $2)
+                      where p.tool_id = t.id and p.started_at <= $2::timestamptz), $2::timestamptz)
             order by t.id, e.started_at`,
           [processes, start, end],
         ),
-        query<RawData["wip"][number]>(
-          `select process_id as process, wafers from process_wip
-            where process_id = any($1::text[])`,
-          [processes],
-        ),
+        getPrisma().processWip.findMany({ where: { processId: { in: processes } } }),
       ]);
-    return { production, scrap, spcByBucket, spcRecent, toolEvents, wip };
+    return {
+      production,
+      scrap,
+      spcByBucket,
+      spcRecent,
+      toolEvents,
+      wip: wip.map((row) => ({
+        process: row.processId as ProcessId,
+        wafers: row.wafers,
+      })),
+    };
+  },
+
+  async lines() {
+    return getPrisma().line.findMany({ orderBy: { id: "asc" } });
   },
 
   async acknowledgedAlarms(ids) {
-    const rows = await query<{ alarm_id: string }>(
-      `select alarm_id from alarm_acknowledgements where alarm_id = any($1::text[])`,
-      [ids],
-    );
-    return new Set(rows.map((row) => row.alarm_id));
+    const rows = await getPrisma().alarmAcknowledgement.findMany({
+      where: { alarmId: { in: ids } },
+      select: { alarmId: true },
+    });
+    return new Set(rows.map((row) => row.alarmId));
   },
 
   async acknowledge(id) {
-    await query(
-      `insert into alarm_acknowledgements (alarm_id) values ($1)
-       on conflict (alarm_id) do nothing`,
-      [id],
-    );
+    // 이미 확인한 알람이면 처음 확인한 시각을 그대로 둔다.
+    await getPrisma().alarmAcknowledgement.createMany({
+      data: [{ alarmId: id }],
+      skipDuplicates: true,
+    });
   },
 };

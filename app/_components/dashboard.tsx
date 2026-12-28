@@ -13,6 +13,7 @@ import {
   FilterGroup,
   FilterLink,
   Gauge,
+  LineTiles,
   NoData,
   percent,
   Stat,
@@ -208,14 +209,21 @@ export async function Dashboard({
           </div>
 
           <div className="flex min-w-0 flex-col gap-3">
-            <Panel title="알람" note="미확인 먼저" scroll className="xl:min-h-[9rem] xl:flex-[2]">
+            <Panel title="알람" note="미확인 먼저" scroll className="xl:min-h-[7.5rem] xl:flex-[1]">
               <AlarmList
                 alarms={data.alarms}
                 className="max-h-80 xl:max-h-none xl:overflow-visible"
               />
             </Panel>
-            <Panel title="장비 상태" note="%는 가동률" scroll className="xl:flex-[3]">
-              <ToolTiles tools={data.tools} />
+            <Panel title="라인 현황" note="수율 · 온도">
+              <LineTiles lines={data.lines} />
+            </Panel>
+            <Panel title="장비 상태" note="%는 가동률 · 가동 중이 아닌 장비 먼저" scroll className="xl:flex-[3]">
+              <ToolTiles
+                tools={data.tools.toSorted(
+                  (a, b) => Number(a.state === "run") - Number(b.state === "run"),
+                )}
+              />
             </Panel>
           </div>
         </div>

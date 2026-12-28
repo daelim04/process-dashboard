@@ -3,13 +3,21 @@
 // scripts/db.mts가 Node로 직접 실행하므로 import 경로에 .ts 확장자가 필요하다.
 
 import { PROCESSES, type ProcessId, type ToolState } from "./processes.ts";
-import type { DataSource, LoadOptions, RawData } from "./source.ts";
+import type { DataSource, Line, LoadOptions, RawData } from "./source.ts";
 
 const HOUR = 3_600_000;
 const TOOLS_PER_PROCESS = 4;
 const STATE_BLOCK_HOURS = 6;
 const WAFERS_PER_TOOL_HOUR = 22;
 const DEFECT_WEIGHTS = [0.42, 0.27, 0.19, 0.12];
+
+/** 라인 초기값. npm run db:seed가 DB의 lines 테이블에 넣는다. */
+export const SAMPLE_LINES: Line[] = [
+  { id: 1, name: "라인 1", yield: 97.4, temp: 74.0 },
+  { id: 2, name: "라인 2", yield: 96.8, temp: 76.5 },
+  { id: 3, name: "라인 3", yield: 95.9, temp: 79.0 },
+  { id: 4, name: "라인 4", yield: 98.1, temp: 72.5 },
+];
 
 const PROFILES: Record<
   ProcessId,
@@ -176,6 +184,10 @@ export const simulationSource: DataSource = {
       data.wip.push({ process, wafers: simulateWip(index, to) });
     }
     return data;
+  },
+
+  async lines() {
+    return SAMPLE_LINES;
   },
 
   async acknowledgedAlarms(ids) {

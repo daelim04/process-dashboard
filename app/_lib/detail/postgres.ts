@@ -32,7 +32,7 @@ export const detailPostgresSource: DetailSource = {
           `select r.step, r.tool_id as tool, r.method, ${bucket} as bucket,
                   sum(r.wafers_in)::int as wafers, sum(r.scrap)::int as scrap
              from process_runs r
-            where r.process_id = $1 and r.finished_at >= $4 and r.finished_at < $5
+            where r.process_id = $1 and r.finished_at >= $4::timestamptz and r.finished_at < $5::timestamptz
             group by 1, 2, 3, 4`,
           [process, origin, bucketSeconds, start, end],
         ),
@@ -43,7 +43,7 @@ export const detailPostgresSource: DetailSource = {
                      from process_runs r
                      join run_measurements m on m.run_id = r.run_id
                     where r.process_id = $1
-                      and r.finished_at >= $2 and r.finished_at < $4
+                      and r.finished_at >= $2::timestamptz and r.finished_at < $4::timestamptz
                       and ($5::text is null or r.tool_id = $5)) samples
             order by method, metric, bucket, finished_at desc, run desc`,
           [process, origin, bucketSeconds, end, tool],
@@ -52,18 +52,18 @@ export const detailPostgresSource: DetailSource = {
           `select ${measurement}, ${EPOCH_HOUR("r.finished_at")} as at
              from process_runs r
              join run_measurements m on m.run_id = r.run_id
-            where r.process_id = $1 and r.finished_at >= $2 and r.finished_at < $3
+            where r.process_id = $1 and r.finished_at >= $2::timestamptz and r.finished_at < $3::timestamptz
             order by r.finished_at, r.run_id`,
           [process, timestamp(to - 23), end],
         ),
         query<DetailRaw["uniformity"][number]>(
-          `select r.method, r.finished_at < $2 as previous,
+          `select r.method, r.finished_at < $2::timestamptz as previous,
                   sum(m.value)::float8 as total, count(*)::int as count
              from process_runs r
              join run_measurements m on m.run_id = r.run_id
             where r.process_id = $1 and m.metric = 'uniformity'
               and r.method is not null
-              and r.finished_at >= $3 and r.finished_at < $4
+              and r.finished_at >= $3::timestamptz and r.finished_at < $4::timestamptz
               and ($5::text is null or r.tool_id = $5)
             group by 1, 2`,
           [process, origin, start, end, tool],
@@ -78,10 +78,10 @@ export const detailPostgresSource: DetailSource = {
                      where r.tool_id = t.id
                      order by r.finished_at desc limit 1) last_run on true
             where t.process_id = $1
-              and e.started_at < $3
+              and e.started_at < $3::timestamptz
               and e.started_at >= coalesce(
                     (select max(p.started_at) from tool_events p
-                      where p.tool_id = t.id and p.started_at <= $2), $2)
+                      where p.tool_id = t.id and p.started_at <= $2::timestamptz), $2::timestamptz)
             order by t.id, e.started_at`,
           [process, start, end],
         ),
@@ -98,11 +98,11 @@ export const detailPostgresSource: DetailSource = {
               t.sites
          from process_runs r
          left join run_thickness_maps t on t.run_id = r.run_id
-        where r.process_id = $1 and r.step = $2 and r.finished_at < $3
+        where r.process_id = $1 and r.step = $2 and r.finished_at < $3::timestamptz
           and ($4::text is null or r.tool_id = $4)
           and ($5::text is null or r.method = $5)
         order by r.finished_at desc, r.run_id
-        limit $6`,
+        limit $6::int`,
       [process, step, timestamp(to + 1), tool, method, limit],
     );
   },

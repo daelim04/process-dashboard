@@ -16,6 +16,7 @@ import {
 } from "./common.ts";
 import { postgresSource } from "./postgres.ts";
 import {
+  LINE_TEMP_LIMIT,
   LINE_YIELD_TARGET,
   PROCESS_YIELD_TARGET,
   PROCESSES,
@@ -117,9 +118,10 @@ export async function getDashboard(
   processId: ProcessId | null,
 ) {
   const source = getSource();
-  const [to, simulated] = await Promise.all([
+  const [to, simulated, lines] = await Promise.all([
     source.latestHour(),
     source.isSimulated(),
+    source.lines(),
   ]);
   if (to === null) return null;
 
@@ -159,6 +161,11 @@ export async function getDashboard(
     yieldTarget: processId === null ? LINE_YIELD_TARGET : PROCESS_YIELD_TARGET,
     current,
     previous,
+    lines: lines.map((line) => ({
+      ...line,
+      lowYield: line.yield < LINE_YIELD_TARGET * 100,
+      hot: line.temp > LINE_TEMP_LIMIT,
+    })),
     yieldTrend: labels.flatMap((label, i): SeriesPoint[] => {
       const bucket = summarize(raw, ids, (b) => b === i);
       // 처리 실적이 없는 구간은 수율을 계산할 수 없으므로 뺀다.

@@ -1,0 +1,152 @@
+// Prisma 7: DB 주소는 prisma.config.ts에서 읽는다 (여기에는 url을 쓰지 않는다).
+// CHECK 제약과 RLS는 여기에 표현할 수 없어 migrations의 SQL에 직접 적는다.
+generator client {
+  provider            = "prisma-client"
+  output              = "../app/_lib/generated/prisma"
+  importFileExtension = "ts"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+/// 공정 라인 하나
+model Line {
+  id    Int    @id
+  name  String
+  /// 수율 (%)
+  yield Float
+  /// 온도 (℃)
+  temp  Float
+
+  @@map("lines")
+}
+
+model DashboardMeta {
+  key   String @id
+  value String
+
+  @@map("dashboard_meta")
+}
+
+/// 공정별 시간당 처리량. hour는 정시(예: 14:00)이며 집계가 끝난 시간만 넣는다.
+/// processId 값은 app/_lib/processes.ts의 id와 같아야 한다.
+model HourlyProduction {
+  processId String   @map("process_id")
+  hour      DateTime @db.Timestamptz(6)
+  moves     Int
+
+  @@id([processId, hour])
+  @@index([hour], map: "hourly_production_hour_idx")
+  @@map("hourly_production")
+}
+
+/// 공정별 시간당 불량 웨이퍼 매수
+model HourlyScrap {
+  processId String   @map("process_id")
+  hour      DateTime @db.Timestamptz(6)
+  defect    String
+  wafers    Int
+
+  @@id([processId, hour, defect])
+  @@map("hourly_scrap")
+}
+
+model SpcMeasurement {
+  processId  String   @map("process_id")
+  measuredAt DateTime @map("measured_at") @db.Timestamptz(6)
+  value      Float
+
+  @@id([processId, measuredAt])
+  @@map("spc_measurements")
+}
+
+model Tool {
+  id        String       @id
+  processId String       @map("process_id")
+  events    ToolEvent[]
+  runs      ProcessRun[]
+
+  @@map("tools")
+}
+
+/// 상태가 바뀔 때마다 한 행. 다음 행이 생길 때까지 그 상태가 유지된다.
+model ToolEvent {
+  toolId    String   @map("tool_id")
+  startedAt DateTime @map("started_at") @db.Timestamptz(6)
+  /// run, idle, pm, down
+  state     String
+  tool      Tool     @relation(fields: [toolId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([toolId, startedAt])
+  @@map("tool_events")
+}
+
+model ProcessWip {
+  processId String @id @map("process_id")
+  wafers    Int
+
+  @@map("process_wip")
+}
+
+model AlarmAcknowledgement {
+  alarmId        String   @id @map("alarm_id")
+  acknowledgedAt DateTime @default(now()) @map("acknowledged_at") @db.Timestamptz(6)
+
+  @@map("alarm_acknowledgements")
+}
+
+/// 웨이퍼 제조·산화 상세 화면. 장비가 한 번 처리할 때마다 한 행.
+/// processId, step, metric 값은 app/_lib/detail/metrics.ts의 id와 같아야 한다.
+model ProcessRun {
+  runId        String           @id @map("run_id")
+  /// wafer, oxidation
+  processId    String           @map("process_id")
+  step         String
+  toolId       String           @map("tool_id")
+  /// dry, wet. 산화 공정에만 있다.
+  method       String?
+  finishedAt   DateTime         @map("finished_at") @db.Timestamptz(6)
+  wafersIn     Int              @map("wafers_in")
+  scrap        Int
+  tool         Tool             @relation(fields: [toolId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  measurements RunMeasurement[]
+  defects      RunDefect[]
+  thicknessMap RunThicknessMap?
+
+  @@index([processId, finishedAt], map: "process_runs_process_idx")
+  @@index([toolId, finishedAt], map: "process_runs_tool_idx")
+  @@map("process_runs")
+}
+
+model RunMeasurement {
+  runId  String     @map("run_id")
+  metric String
+  value  Float
+  run    ProcessRun @relation(fields: [runId], references: [runId], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([runId, metric])
+  @@map("run_measurements")
+}
+
+/// 웨이퍼 표면 결함 위치. 웨이퍼 중심이 (0, 0), 가장자리 반지름이 1이다.
+model RunDefect {
+  id    Int        @id @default(autoincrement())
+  runId String     @map("run_id")
+  x     Float
+  y     Float
+  kind  String
+  run   ProcessRun @relation(fields: [runId], references: [runId], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([runId], map: "run_defects_run_idx")
+  @@map("run_defects")
+}
+
+/// 산화막 두께(nm) 49점. 순서는 metrics.ts의 THICKNESS_SITES와 같다.
+model RunThicknessMap {
+  runId String     @id @map("run_id")
+  sites Float[]
+  run   ProcessRun @relation(fields: [runId], references: [runId], onDelete: Cascade, onUpdate: NoAction)
+
+  @@map("run_thickness_maps")
+}

@@ -29,11 +29,15 @@ export type RawData = {
   wip: { process: ProcessId; wafers: number }[];
 };
 
+/** 공정 라인의 현재 값. 수율은 %, 온도는 ℃ */
+export type Line = { id: number; name: string; yield: number; temp: number };
+
 export interface DataSource {
   isSimulated(): Promise<boolean>;
   /** 실적이 있는 마지막 시간. 데이터가 없으면 null */
   latestHour(): Promise<number | null>;
   load(options: LoadOptions): Promise<RawData>;
+  lines(): Promise<Line[]>;
   acknowledgedAlarms(ids: string[]): Promise<Set<string>>;
   acknowledge(id: string): Promise<void>;
 }

@@ -289,6 +289,60 @@ export function LevelBadge({ level }: { level: Level }) {
   );
 }
 
+/** 라인별 수율과 온도. 기준을 벗어난 값에는 아이콘과 이유를 함께 적는다. */
+export function LineTiles({
+  lines,
+}: {
+  lines: {
+    id: number;
+    name: string;
+    yield: number;
+    temp: number;
+    lowYield: boolean;
+    hot: boolean;
+  }[];
+}) {
+  if (lines.length === 0) {
+    return <p className="text-sm text-muted">등록된 라인이 없습니다.</p>;
+  }
+  return (
+    <ul className="grid h-full auto-rows-fr grid-cols-2 gap-1.5">
+      {lines.map((line) => {
+        const issue = [line.lowYield && "수율 미달", line.hot && "온도 높음"]
+          .filter(Boolean)
+          .join(" · ");
+        return (
+          <li
+            key={line.id}
+            className="flex min-w-0 flex-col justify-center rounded-md border border-line px-2 py-1"
+          >
+            <div className="flex items-center justify-between gap-1 text-xs whitespace-nowrap">
+              <span className="font-medium">{line.name}</span>
+              {issue ? (
+                <span className="truncate rounded bg-warning px-1 font-medium text-black" title={issue}>
+                  ! {issue}
+                </span>
+              ) : (
+                <span className="text-muted">✓ 정상</span>
+              )}
+            </div>
+            <div className="flex items-baseline justify-between gap-1 whitespace-nowrap tabular-nums">
+              <span className="text-lg leading-tight font-semibold">
+                <span className="sr-only">수율 </span>
+                {line.yield.toFixed(1)}%
+              </span>
+              <span className="text-xs text-muted">
+                <span className="sr-only">온도 </span>
+                {line.temp.toFixed(1)}℃
+              </span>
+            </div>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 /** 좁은 칸에 넣는 장비 목록. %는 가동률이다. */
 export function ToolTiles({
   tools,
@@ -296,7 +350,7 @@ export function ToolTiles({
   tools: (Pick<Tool, "id" | "processName" | "state" | "uptime"> & { level?: Level })[];
 }) {
   return (
-    <ul className="grid h-full auto-rows-fr grid-cols-2 gap-1.5 sm:grid-cols-3">
+    <ul className="grid min-h-full auto-rows-[minmax(min-content,1fr)] grid-cols-2 gap-1.5 sm:grid-cols-3">
       {tools.map((tool) => (
         <li
           key={tool.id}

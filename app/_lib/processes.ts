@@ -2,6 +2,8 @@
 
 export const LINE_YIELD_TARGET = 0.96;
 export const PROCESS_YIELD_TARGET = 0.99;
+/** 라인 기준 온도(℃). 넘으면 온도 높음으로 표시한다. */
+export const LINE_TEMP_LIMIT = 80;
 
 export const PROCESSES = [
   {
