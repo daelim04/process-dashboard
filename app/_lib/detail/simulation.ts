@@ -1,9 +1,14 @@
-// 웨이퍼 제조·산화 공정의 시뮬레이션 데이터. (장비, 시각)에 대해 결정적이다.
+// 웨이퍼 제조·산화·포토·식각 상세 화면의 시뮬레이션 데이터. (장비, 시각)에 대해 결정적이다.
 // scripts/db.mts가 Node로 직접 실행하므로 import 경로에 .ts 확장자가 필요하다.
 
+import { PROCESSES } from "../processes.ts";
 import {
   rand,
+  simulateHour,
   simulationSource,
+  toolMoves,
+  toolName,
+  TOOLS_PER_PROCESS,
   toolState,
   toolStateEvents,
 } from "../simulation.ts";
@@ -13,6 +18,7 @@ import {
   INSPECTION_STEP,
   OXIDATION_METRICS,
   OXIDATION_STEP,
+  PATTERNS,
   THICKNESS_SITES,
   uniformityOf,
   WAFER_STEPS,
@@ -20,11 +26,14 @@ import {
   type DetailProcessId,
   type Method,
   type Metric,
+  type PatternId,
   type WaferStepId,
 } from "./metrics.ts";
 import type { DetailRaw, DetailSource, RunMap } from "./source.ts";
 
 const EXCURSION_RATE = 0.02;
+/** 포토·식각은 장비가 매시간 처리하므로 이탈 비율을 낮춘다. */
+const PATTERN_EXCURSION_RATE = 0.008;
 const MAP_LOOKBACK_HOURS = 14 * 24;
 
 type SimTool = {
@@ -37,7 +46,28 @@ type SimTool = {
   everyHours: number;
   batch: number;
   scrapRate: number;
+  /** 장비와 가동 이력이 종합 화면과 같다(포토·식각). */
+  shared?: boolean;
 };
+
+const isPattern = (process: DetailProcessId): process is PatternId =>
+  process === "photo" || process === "etch";
+
+/** 종합 화면의 장비를 그대로 쓴다. 처리 매수와 불량 매수도 그 실적을 나눈 값이다. */
+const PATTERN_TOOLS: SimTool[] = (["photo", "etch"] as const).flatMap((id) => {
+  const key = PROCESSES.findIndex((process) => process.id === id);
+  return Array.from({ length: TOOLS_PER_PROCESS }, (_, index) => ({
+    id: toolName(key, index),
+    process: id,
+    step: id,
+    key,
+    index,
+    everyHours: 1,
+    batch: 0,
+    scrapRate: 0,
+    shared: true,
+  }));
+});
 
 const WAFER_TOOLS: Record<WaferStepId, { prefix: string; scrapRate: number }> = {
   ingot: { prefix: "CZ", scrapRate: 0.012 },
@@ -71,6 +101,7 @@ export const DETAIL_TOOLS: SimTool[] = [
     batch: 100,
     scrapRate: 0.006,
   })),
+  ...PATTERN_TOOLS,
 ];
 
 export type SimRun = RunMap & {
@@ -88,7 +119,11 @@ function gaussian(...keys: number[]): number {
   );
 }
 
-function defectMap(count: number, keys: number[]): RunMap["defects"] {
+function defectMap(
+  count: number,
+  keys: number[],
+  kinds: readonly string[] = DEFECT_KINDS,
+): RunMap["defects"] {
   const angle = 2 * Math.PI * rand(110, ...keys);
   const offset = 0.6 * (rand(111, ...keys) - 0.5);
   return Array.from({ length: count }, (_, i) => {
@@ -99,7 +134,7 @@ function defectMap(count: number, keys: number[]): RunMap["defects"] {
       return {
         x: along * Math.cos(angle) - offset * Math.sin(angle),
         y: along * Math.sin(angle) + offset * Math.cos(angle),
-        kind: DEFECT_KINDS[1],
+        kind: kinds[1],
       };
     }
     const radius = 0.95 * Math.sqrt(rand(114, ...keys, i));
@@ -107,7 +142,7 @@ function defectMap(count: number, keys: number[]): RunMap["defects"] {
     return {
       x: radius * Math.cos(theta),
       y: radius * Math.sin(theta),
-      kind: kind < 0.75 ? DEFECT_KINDS[0] : DEFECT_KINDS[2],
+      kind: kind < 0.75 ? kinds[0] : kinds[2],
     };
   });
 }
@@ -128,11 +163,80 @@ function thicknessMap(mean: number, uniformity: number, keys: number[]): number[
   return shape.map((v) => mean * (1 + (v - average) * scale));
 }
 
+/** 그 시각의 불량 매수를 가동 중인 장비에 나눈다. 합계는 종합 화면과 같다. */
+function shareOfScrap(tool: SimTool, hour: number, total: number): number {
+  const running = Array.from({ length: TOOLS_PER_PROCESS }, (_, i) => i).filter(
+    (i) => toolState(tool.key, i, hour) === "run",
+  );
+  const position = (running.indexOf(tool.index) + hour) % running.length;
+  return (
+    Math.floor(total / running.length) + (position < total % running.length ? 1 : 0)
+  );
+}
+
+function simulatePatternRun(tool: SimTool, process: PatternId, hour: number): SimRun {
+  const { key, index } = tool;
+  const keys = [key, index, hour];
+  const spec = PATTERNS[process];
+  const metrics = [...spec.quality, ...spec.inputs];
+  const excursion =
+    rand(104, ...keys) < PATTERN_EXCURSION_RATE
+      ? Math.floor(rand(105, ...keys) * metrics.length)
+      : -1;
+  const hourly = simulateHour(key, hour);
+
+  const values: Record<string, number> = {};
+  metrics.forEach((metric, i) => {
+    const sign = metric.upperOnly || rand(106, ...keys) < 0.5 ? 1 : -1;
+    const z = i === excursion ? sign * 3.6 : 0.75 * gaussian(...keys, i);
+    let value = metric.center + z * metric.sigma;
+    // Overlay와 초점 오차처럼 중심이 0인 항목은 음수도 정상이다.
+    if (metric.upperOnly) value = Math.max(metric.center * 0.2, value);
+    values[metric.id] = metric.unit === "개" ? Math.round(value) : value;
+  });
+
+  // 종합 화면의 SPC 측정값은 그 시각에 가동한 첫 장비의 것으로 본다.
+  const first = Array.from({ length: TOOLS_PER_PROCESS }, (_, i) => i).find(
+    (i) => toolState(key, i, hour) === "run",
+  );
+  if (index === first) {
+    values[process === "photo" ? "cd" : "depth"] = hourly.spcValue;
+  }
+  if (process === "etch") {
+    // CD Bias = 식각 후 CD − 현상 후 CD
+    values.cd_bias = values.after_cd - PATTERNS.photo.quality[0].center;
+  }
+
+  const sites = thicknessMap(
+    values[spec.map.metric],
+    values.uniformity ?? 0.8 + 0.25 * gaussian(...keys, 90),
+    keys,
+  );
+  if (process === "etch") values.uniformity = uniformityOf(sites);
+
+  const wafers = toolMoves(key, index, hour);
+  const total = hourly.scrap.reduce((sum, row) => sum + row.count, 0);
+  return {
+    run: `${tool.id}-${hour}`,
+    process,
+    tool: tool.id,
+    step: tool.step,
+    method: null,
+    at: hour,
+    wafers,
+    scrap: Math.min(wafers, shareOfScrap(tool, hour, total)),
+    values,
+    defects: defectMap(values.defect_count, keys, spec.defectKinds),
+    sites,
+  };
+}
+
 /** 그 시각에 끝난 처리. 장비가 멈춰 있거나 처리 주기가 아니면 null */
 export function simulateRun(tool: SimTool, hour: number): SimRun | null {
   const { key, index, everyHours, batch } = tool;
   if ((hour + index) % everyHours !== 0) return null;
   if (toolState(key, index, hour) !== "run") return null;
+  if (isPattern(tool.process)) return simulatePatternRun(tool, tool.process, hour);
 
   const keys = [key, index, hour];
   const method: Method | null =
@@ -210,6 +314,18 @@ export const detailSimulationSource: DetailSource = {
   latestHour: () => simulationSource.latestHour(),
   acknowledgedAlarms: simulationSource.acknowledgedAlarms,
   acknowledge: simulationSource.acknowledge,
+
+  async defects(process, from, to) {
+    const key = PROCESSES.findIndex((p) => p.id === process);
+    if (key < 0) return [];
+    const totals = new Map<string, number>();
+    for (let hour = from; hour <= to; hour++) {
+      for (const { defect, count } of simulateHour(key, hour).scrap) {
+        totals.set(defect, (totals.get(defect) ?? 0) + count);
+      }
+    }
+    return [...totals].map(([name, count]) => ({ name, count }));
+  },
 
   async load({ process, tool: toolId, from, to, bucketHours, bucketCount }) {
     const start = from - bucketHours * bucketCount;

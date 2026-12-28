@@ -13,11 +13,14 @@ import {
 } from "../common.ts";
 import { predictThickness } from "./deal-grove.ts";
 import {
+  cpkOf,
   DETAIL_YIELD_TARGETS,
   levelOf,
   METHODS,
   OXIDATION_METRICS,
   OXIDATION_STEP,
+  PATTERNS,
+  PHOTO_STAGES,
   RECIPES,
   WAFER_STEPS,
   ZONE_METRICS,
@@ -25,6 +28,8 @@ import {
   type Level,
   type Method,
   type Metric,
+  type PatternId,
+  type PhotoStageId,
   type WaferStepId,
 } from "./metrics.ts";
 import { detailPostgresSource } from "./postgres.ts";
@@ -44,6 +49,8 @@ export type MetricSeries = {
   group: string;
   points: SeriesPoint[];
   references: { label: string; value: number }[];
+  /** 최근 24시간 공정능력지수. 품질 항목에만 있다. */
+  cpk?: number | null;
 };
 export type DetailTool = Tool & { step: string; level: Level };
 export type BarRow = {
@@ -76,13 +83,22 @@ export function parseMethod(value: unknown): Method | null {
   return METHODS.find((method) => method === value) ?? null;
 }
 
+export function parseStage(value: unknown): PhotoStageId | null {
+  return PHOTO_STAGES.find((stage) => stage.id === value)?.id ?? null;
+}
+
 export const parseText = (value: unknown): string | null =>
   typeof value === "string" && value !== "" ? value : null;
+
+function patternMetrics(id: string): Metric[] | undefined {
+  if (id !== "photo" && id !== "etch") return undefined;
+  return [...PATTERNS[id].quality, ...PATTERNS[id].inputs];
+}
 
 function findMetric(step: string, method: Method | null, id: string) {
   const metrics: readonly Metric[] | undefined =
     method === null
-      ? WAFER_STEPS.find((s) => s.id === step)?.metrics
+      ? (WAFER_STEPS.find((s) => s.id === step)?.metrics ?? patternMetrics(step))
       : OXIDATION_METRICS[method];
   return metrics?.find((metric) => metric.id === id);
 }
@@ -248,10 +264,10 @@ async function loadDetail(
   const previousTotals = summarize(previousRows, usedSteps);
 
   const [maps, alarms] = await Promise.all([
-    process === "oxidation"
+    process !== "wafer"
       ? source.recentMaps({
           process,
-          step: OXIDATION_STEP,
+          step: process === "oxidation" ? OXIDATION_STEP : process,
           tool: filters.tool,
           method,
           to,
@@ -308,6 +324,9 @@ async function loadDetail(
     periodHours: totalHours,
     usedSteps,
     labels,
+    from,
+    to,
+    source,
     view: {
       simulated,
       dataTime: formatTime(end),
@@ -467,12 +486,64 @@ export async function getOxidationDetail(
   };
 }
 
-/** 두 상세 화면에서 현재 발생 중인 알람일 때만 확인 처리한다. */
+/** 포토·식각 상세. 아직 실적 데이터가 없으면 null을 반환한다. */
+export async function getPatternDetail(
+  id: PatternId,
+  filters: DetailFilters,
+  stage: PhotoStageId | null,
+) {
+  const spec = PATTERNS[id];
+  const detail = await loadDetail(
+    id,
+    filters,
+    [{ id, name: spec.name }],
+    null,
+    null,
+  );
+  if (!detail) return null;
+  const { raw, labels, view, periodHours, from, to, source } = detail;
+  const inStage = (metric: Metric) => stage === null || metric.stage === stage;
+  const stageName = (metric: Metric) =>
+    PHOTO_STAGES.find((s) => s.id === metric.stage)?.name ?? spec.name;
+  const series = (metric: Metric) =>
+    toSeries(metric, metric.id, stageName(metric), raw.byBucket, labels);
+  const recent = (metric: Metric) =>
+    raw.recent
+      .filter(
+        (row) =>
+          row.metric === metric.id &&
+          (filters.tool === null || row.tool === filters.tool),
+      )
+      .map((row) => row.value);
+  // 불량 매수는 장비별로 저장하지 않으므로 장비 필터를 적용하지 않는다.
+  const defects = await source.defects(id, from, to);
+
+  return {
+    ...view,
+    yieldTarget: DETAIL_YIELD_TARGETS.pattern,
+    hourly: {
+      current: view.current.output / periodHours,
+      previous: view.previous && view.previous.output / periodHours,
+    },
+    quality: spec.quality.filter(inStage).map((metric): MetricSeries => ({
+      ...series(metric),
+      cpk: cpkOf(metric, recent(metric)),
+    })),
+    inputs: spec.inputs.filter(inStage).map(series),
+    pareto: defects
+      .filter((defect) => defect.count > 0)
+      .sort((a, b) => b.count - a.count),
+  };
+}
+
+/** 상세 화면에서 현재 발생 중인 알람일 때만 확인 처리한다. */
 export async function acknowledgeActiveDetailAlarm(id: string): Promise<void> {
   const filters: DetailFilters = { period: "24h", tool: null, run: null };
   const details = await Promise.all([
     getWaferDetail(filters, null),
     getOxidationDetail(filters, null),
+    getPatternDetail("photo", filters, null),
+    getPatternDetail("etch", filters, null),
   ]);
   if (details.some((d) => d?.alarms.some((alarm) => alarm.id === id))) {
     await getSource().acknowledge(id);

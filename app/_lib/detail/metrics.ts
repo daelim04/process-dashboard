@@ -1,10 +1,11 @@
-// 웨이퍼 제조·산화 공정의 기준 정보.
+// 웨이퍼 제조·산화·포토·식각 상세 화면의 기준 정보.
 // 중심값과 σ는 실제 관리 기준이 정해지기 전까지 쓰는 임의 기본값이다. 여기서만 수정한다.
 
 import { predictThickness, type Method } from "./deal-grove.ts";
 
 export type { Method };
-export type DetailProcessId = "wafer" | "oxidation";
+export type PatternId = "photo" | "etch";
+export type DetailProcessId = "wafer" | "oxidation" | PatternId;
 
 export type Metric = {
   id: string;
@@ -15,6 +16,8 @@ export type Metric = {
   digits: number;
   /** 낮을수록 좋은 항목은 상한만 관리한다. */
   upperOnly?: boolean;
+  /** 포토 공정의 세부 단계 */
+  stage?: string;
 };
 
 export type Step = {
@@ -123,7 +126,80 @@ export const OXIDATION_METRICS: Record<Method, Metric[]> = {
   wet: oxidationMetrics("wet"),
 };
 
-export const DETAIL_YIELD_TARGETS = { wafer: 0.94, step: 0.99, oxidation: 0.99 };
+export const DETAIL_YIELD_TARGETS = { wafer: 0.94, step: 0.99, oxidation: 0.99, pattern: 0.99 };
+
+export const PHOTO_STAGES = [
+  { id: "coat", name: "감광액 도포" },
+  { id: "expose", name: "노광" },
+  { id: "develop", name: "현상" },
+] as const;
+export type PhotoStageId = (typeof PHOTO_STAGES)[number]["id"];
+
+export type PatternSpec = {
+  name: string;
+  /** 처리 순서 설명 */
+  flow: string[];
+  /** 품질 데이터(결과)와 설비·공정 데이터(입력) */
+  quality: Metric[];
+  inputs: Metric[];
+  /** 49점 분포로 측정하는 품질 항목 */
+  map: { metric: string; name: string; unit: string };
+  /** 웨이퍼에서 위치를 검사하는 결함 종류 */
+  defectKinds: string[];
+};
+
+// 포토의 CD 선폭과 식각의 식각 깊이는 app/_lib/processes.ts의 SPC 기준과 같은 값이어야 한다.
+export const PATTERNS: Record<PatternId, PatternSpec> = {
+  photo: {
+    name: "포토",
+    flow: ["HMDS", "PR 도포", "소프트 베이크", "노광", "PEB", "현상", "하드 베이크·검사"],
+    quality: [
+      { id: "cd", name: "CD 선폭", unit: "nm", center: 28, sigma: 0.25, digits: 2, stage: "develop" },
+      { id: "overlay_x", name: "Overlay X", unit: "nm", center: 0, sigma: 0.8, digits: 2, stage: "expose" },
+      { id: "overlay_y", name: "Overlay Y", unit: "nm", center: 0, sigma: 0.8, digits: 2, stage: "expose" },
+      { id: "pr_thickness", name: "PR 두께", unit: "nm", center: 100, sigma: 0.8, digits: 1, stage: "coat" },
+      { id: "defect_count", name: "결함 수", unit: "개", center: 6, sigma: 2, digits: 0, upperOnly: true, stage: "develop" },
+      { id: "rework_rate", name: "재작업률", unit: "%", center: 2, sigma: 0.5, digits: 2, upperOnly: true, stage: "develop" },
+    ],
+    inputs: [
+      { id: "spin_rpm", name: "스핀 속도", unit: "rpm", center: 1500, sigma: 10, digits: 0, stage: "coat" },
+      { id: "bake_temp", name: "소프트 베이크 온도", unit: "°C", center: 110, sigma: 0.5, digits: 1, stage: "coat" },
+      { id: "bake_time", name: "소프트 베이크 시간", unit: "s", center: 60, sigma: 0.4, digits: 1, stage: "coat" },
+      { id: "chamber_temp", name: "챔버 온도", unit: "°C", center: 23, sigma: 0.1, digits: 2, stage: "coat" },
+      { id: "chamber_humidity", name: "챔버 습도", unit: "%", center: 45, sigma: 0.6, digits: 1, stage: "coat" },
+      { id: "dose", name: "노광량", unit: "mJ/cm²", center: 30, sigma: 0.25, digits: 2, stage: "expose" },
+      { id: "focus", name: "초점 오차", unit: "nm", center: 0, sigma: 8, digits: 1, stage: "expose" },
+      { id: "peb_temp", name: "PEB 온도", unit: "°C", center: 110, sigma: 0.4, digits: 1, stage: "develop" },
+      { id: "develop_time", name: "현상 시간", unit: "s", center: 60, sigma: 0.4, digits: 1, stage: "develop" },
+    ],
+    map: { metric: "cd", name: "CD 선폭", unit: "nm" },
+    defectKinds: ["브리지", "단선", "파티클"],
+  },
+  etch: {
+    name: "식각",
+    flow: ["투입", "진공 배기", "가스 주입", "플라즈마 식각", "EPD 종료", "애싱·세정", "검사"],
+    quality: [
+      { id: "etch_rate", name: "식각률", unit: "nm/min", center: 300, sigma: 4, digits: 1 },
+      { id: "uniformity", name: "식각 균일도", unit: "%", center: 2, sigma: 0.35, digits: 2, upperOnly: true },
+      { id: "selectivity", name: "선택비", unit: ":1", center: 15, sigma: 0.5, digits: 2 },
+      { id: "depth", name: "식각 깊이", unit: "nm", center: 320, sigma: 2.5, digits: 1 },
+      { id: "after_cd", name: "식각 후 CD", unit: "nm", center: 30, sigma: 0.3, digits: 2 },
+      { id: "cd_bias", name: "CD Bias", unit: "nm", center: 2, sigma: 0.3, digits: 2 },
+      { id: "defect_count", name: "잔류물·결함 수", unit: "개", center: 5, sigma: 2, digits: 0, upperOnly: true },
+    ],
+    inputs: [
+      { id: "chamber_pressure", name: "챔버 압력", unit: "mTorr", center: 20, sigma: 0.3, digits: 1 },
+      { id: "rf_source", name: "RF 전력(Source)", unit: "W", center: 1200, sigma: 10, digits: 0 },
+      { id: "rf_bias", name: "RF 전력(Bias)", unit: "W", center: 300, sigma: 4, digits: 0 },
+      { id: "gas_flow", name: "가스 유량", unit: "sccm", center: 150, sigma: 1.5, digits: 1 },
+      { id: "chuck_temp", name: "척 온도", unit: "°C", center: 60, sigma: 0.4, digits: 1 },
+      { id: "etch_time", name: "식각 시간", unit: "s", center: 64, sigma: 0.5, digits: 1 },
+      { id: "epd_time", name: "EPD 검출 시간", unit: "s", center: 58, sigma: 0.8, digits: 1 },
+    ],
+    map: { metric: "etch_rate", name: "식각률", unit: "nm/min" },
+    defectKinds: ["잔류물", "언더컷", "파티클"],
+  },
+};
 
 export type Level = "normal" | "caution" | "abnormal";
 
@@ -143,6 +219,19 @@ export const THICKNESS_SITES = SITE_RINGS.flatMap((count, ring) =>
     return { ring, index: i, x: radius * Math.cos(angle), y: radius * Math.sin(angle) };
   }),
 );
+
+/** 규격 한계는 실제 값이 정해지기 전까지 중심 ±4σ로 둔다. 값이 2개 미만이면 null */
+export function cpkOf(metric: Metric, values: number[]): number | null {
+  if (values.length < 2) return null;
+  const mean = values.reduce((total, v) => total + v, 0) / values.length;
+  const deviation = Math.sqrt(
+    values.reduce((total, v) => total + (v - mean) ** 2, 0) / (values.length - 1),
+  );
+  if (deviation === 0) return null;
+  const upper = metric.center + 4 * metric.sigma - mean;
+  const lower = mean - (metric.center - 4 * metric.sigma);
+  return (metric.upperOnly ? upper : Math.min(upper, lower)) / (3 * deviation);
+}
 
 /** 균일도(%) = (최대 − 최소) / (2 × 평균) × 100. 낮을수록 고르다. */
 export function uniformityOf(sites: number[]): number {

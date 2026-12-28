@@ -96,11 +96,11 @@ model AlarmAcknowledgement {
   @@map("alarm_acknowledgements")
 }
 
-/// 웨이퍼 제조·산화 상세 화면. 장비가 한 번 처리할 때마다 한 행.
+/// 웨이퍼 제조·산화·포토·식각 상세 화면. 장비가 한 번 처리할 때마다 한 행.
 /// processId, step, metric 값은 app/_lib/detail/metrics.ts의 id와 같아야 한다.
 model ProcessRun {
   runId        String           @id @map("run_id")
-  /// wafer, oxidation
+  /// wafer, oxidation, photo, etch
   processId    String           @map("process_id")
   step         String
   toolId       String           @map("tool_id")
@@ -142,7 +142,7 @@ model RunDefect {
   @@map("run_defects")
 }
 
-/// 산화막 두께(nm) 49점. 순서는 metrics.ts의 THICKNESS_SITES와 같다.
+/// 49점 분포(산화 두께, CD, 식각률). 순서는 metrics.ts의 THICKNESS_SITES와 같다.
 model RunThicknessMap {
   runId String     @id @map("run_id")
   sites Float[]

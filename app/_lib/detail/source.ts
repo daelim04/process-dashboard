@@ -53,7 +53,7 @@ export type RunMap = {
   method: Method | null;
   at: number;
   defects: { x: number; y: number; kind: string }[];
-  /** THICKNESS_SITES 순서의 두께(nm) */
+  /** THICKNESS_SITES 순서의 측정값(산화 두께, CD, 식각률) */
   sites: number[] | null;
 };
 
@@ -70,7 +70,13 @@ export interface DetailSource {
   isSimulated(): Promise<boolean>;
   latestHour(process: DetailProcessId): Promise<number | null>;
   load(options: DetailLoadOptions): Promise<DetailRaw>;
-  /** 최근 처리의 결함 위치 또는 두께 분포(최신순) */
+  /** [from, to] 시간의 불량 유형별 매수. 시간당 실적이 있는 공정(포토·식각)만 준다. */
+  defects(
+    process: DetailProcessId,
+    from: number,
+    to: number,
+  ): Promise<{ name: string; count: number }[]>;
+  /** 최근 처리의 결함 위치 또는 49점 분포(최신순) */
   recentMaps(options: MapOptions): Promise<RunMap[]>;
   acknowledgedAlarms(ids: string[]): Promise<Set<string>>;
   acknowledge(id: string): Promise<void>;

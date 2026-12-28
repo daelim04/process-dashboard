@@ -7,9 +7,19 @@ type Defect = { x: number; y: number; kind: string };
 
 const FILLS = ["fill-accent", "fill-series-2", "fill-series-3"];
 const SWATCHES = ["bg-accent", "bg-series-2", "bg-series-3"];
-const slot = (kind: string) => (DEFECT_KINDS as readonly string[]).indexOf(kind);
-
-export function WaferMap({ defects, name }: { defects: Defect[]; name: string }) {
+export function WaferMap({
+  defects,
+  name,
+  kinds = DEFECT_KINDS,
+  compact = false,
+}: {
+  defects: Defect[];
+  name: string;
+  /** 범례 순서. 색은 이 순서를 따른다. */
+  kinds?: readonly string[];
+  /** 낮은 카드용 작은 지도 */
+  compact?: boolean;
+}) {
   const [active, setActive] = useState<number | null>(null);
   const point = active === null ? null : defects[active];
 
@@ -32,8 +42,8 @@ export function WaferMap({ defects, name }: { defects: Defect[]; name: string })
 
   return (
     <div>
-      <div className="flex flex-wrap items-center gap-6">
-        <div className="relative w-full max-w-72">
+      <div className={`flex flex-wrap items-center ${compact ? "gap-4" : "gap-6"}`}>
+        <div className={`relative w-full ${compact ? "max-w-28 [@media(max-height:760px)]:max-w-24" : "max-w-72"}`}>
           <svg
             viewBox="-1.05 -1.05 2.1 2.1"
             className="w-full"
@@ -54,7 +64,7 @@ export function WaferMap({ defects, name }: { defects: Defect[]; name: string })
                 cx={defect.x}
                 cy={-defect.y}
                 r={i === active ? 0.05 : 0.035}
-                className={`stroke-surface ${FILLS[slot(defect.kind)] ?? "fill-muted"}`}
+                className={`stroke-surface ${FILLS[kinds.indexOf(defect.kind)] ?? "fill-muted"}`}
                 strokeWidth={0.014}
               />
             ))}
@@ -73,7 +83,7 @@ export function WaferMap({ defects, name }: { defects: Defect[]; name: string })
           )}
         </div>
         <ul className="flex flex-col gap-2 text-sm">
-          {DEFECT_KINDS.map((kind, i) => (
+          {kinds.map((kind, i) => (
             <li key={kind} className="flex items-center gap-2">
               <span className={`size-2.5 rounded-full ${SWATCHES[i]}`} />
               {kind}

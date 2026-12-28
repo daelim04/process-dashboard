@@ -1,6 +1,11 @@
 import Link from "next/link";
 import type { DetailTool } from "../_lib/detail/data";
-import { METHODS, RECIPES, WAFER_STEPS } from "../_lib/detail/metrics";
+import {
+  METHODS,
+  PHOTO_STAGES,
+  RECIPES,
+  WAFER_STEPS,
+} from "../_lib/detail/metrics";
 
 type Href = { pathname: string; query?: Record<string, string> };
 /** href가 없으면 아직 화면이 없는 항목이다. */
@@ -8,7 +13,7 @@ type Item = { label: string; href?: Href; active?: boolean; children?: Item[] };
 type Section = { label: string; icon: keyof typeof ICONS; items: Item[] };
 
 export type MenuSelection = {
-  path: "/" | "/wafer" | "/oxidation";
+  path: "/" | "/wafer" | "/oxidation" | "/photo" | "/etch";
   period?: string;
   process?: string | null;
   step?: string | null;
@@ -61,6 +66,7 @@ function sections({ path, period, process, step, method, tool, tools = [] }: Men
   });
   const onWafer = path === "/wafer";
   const onOxidation = path === "/oxidation";
+  const onPhoto = path === "/photo";
 
   const list: Section[] = [
     {
@@ -100,12 +106,22 @@ function sections({ path, period, process, step, method, tool, tools = [] }: Men
     {
       label: "포토",
       icon: "photo",
-      items: [main("포토 현황", "photo"), ...soon("감광액 도포", "노광", "현상")],
+      items: [
+        { label: "전체 포토", href: href("/photo"), active: onPhoto && !step },
+        ...PHOTO_STAGES.map(({ id, name }) => ({
+          label: name,
+          href: href("/photo", { step: id }),
+          active: onPhoto && step === id,
+        })),
+      ],
     },
     {
       label: "식각",
       icon: "etch",
-      items: [main("식각 현황", "etch"), ...soon("건식 식각", "습식 식각")],
+      items: [
+        { label: "건식 식각", href: href("/etch"), active: path === "/etch" },
+        ...soon("습식 식각"),
+      ],
     },
     {
       label: "증착·이온주입",

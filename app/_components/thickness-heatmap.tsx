@@ -26,12 +26,20 @@ export function ThicknessHeatmap({
   uniformity,
   name,
   compact = false,
+  narrow = false,
+  label = "산화막 두께",
+  unit = "nm",
 }: {
   sites: number[];
   uniformity: number;
   name: string;
   /** 낮은 카드용: 작은 지도와 가로로 놓은 범례 */
   compact?: boolean;
+  /** 좁은 카드용: 지도를 더 줄이고 단위는 범례 제목에만 적는다. */
+  narrow?: boolean;
+  /** 측정 항목 이름과 단위 */
+  label?: string;
+  unit?: string;
 }) {
   const [active, setActive] = useState<number | null>(null);
   const min = Math.min(...sites);
@@ -47,15 +55,17 @@ export function ThicknessHeatmap({
       : `${RING_NAMES[ring]} ${Math.round((index / SITE_RINGS[ring]) * 360)}°`;
   };
 
+  const suffix = narrow ? "" : ` ${unit}`;
+
   return (
     <div>
-      <div className={`flex flex-wrap items-center ${compact ? "gap-4" : "gap-6"}`}>
-        <div className={`relative w-full ${compact ? "max-w-36" : "max-w-72"}`}>
+      <div className={`flex flex-wrap items-center ${narrow ? "gap-3" : compact ? "gap-4" : "gap-6"}`}>
+        <div className={`relative w-full ${narrow ? "max-w-28 [@media(max-height:760px)]:max-w-24" : compact ? "max-w-36" : "max-w-72"}`}>
           <svg
             viewBox="-1.05 -1.05 2.1 2.1"
             className="w-full"
             role="img"
-            aria-label={`${name} 산화막 두께 분포, 평균 ${mean.toFixed(1)}nm, 균일도 ${uniformity.toFixed(2)}%. 측정값은 표로 볼 수 있습니다.`}
+            aria-label={`${name} ${label} 분포, 평균 ${mean.toFixed(1)}${unit}, 균일도 ${uniformity.toFixed(2)}%. 측정값은 표로 볼 수 있습니다.`}
             onPointerLeave={() => setActive(null)}
           >
             {sites.map((value, i) => {
@@ -81,7 +91,7 @@ export function ThicknessHeatmap({
                 top: `calc(${round((0.5 - THICKNESS_SITES[active].y / 2.1) * 100)}% + 14px)`,
               }}
             >
-              <strong>{sites[active].toFixed(2)} nm</strong>{" "}
+              <strong>{sites[active].toFixed(2)} {unit}</strong>{" "}
               <span className="text-muted">
                 {siteName(active)} · 평균 대비{" "}
                 {(((sites[active] - mean) / mean) * 100).toFixed(2)}%
@@ -89,19 +99,21 @@ export function ThicknessHeatmap({
             </div>
           )}
         </div>
-        <div className={`flex text-sm ${compact ? "items-center gap-4" : "flex-col gap-4"}`}>
+        <div className={`flex text-sm ${compact ? `items-center ${narrow ? "gap-3" : "gap-4"}` : "flex-col gap-4"}`}>
           <dl className="grid grid-cols-[auto_auto] gap-x-4 gap-y-1 tabular-nums">
             <dt className="text-muted">평균</dt>
-            <dd className="text-right">{mean.toFixed(1)} nm</dd>
+            <dd className="text-right">{mean.toFixed(1)}{suffix}</dd>
             <dt className="text-muted">최소</dt>
-            <dd className="text-right">{min.toFixed(1)} nm</dd>
+            <dd className="text-right">{min.toFixed(1)}{suffix}</dd>
             <dt className="text-muted">최대</dt>
-            <dd className="text-right">{max.toFixed(1)} nm</dd>
+            <dd className="text-right">{max.toFixed(1)}{suffix}</dd>
             <dt className="text-muted">균일도</dt>
             <dd className="text-right">{uniformity.toFixed(2)}%</dd>
           </dl>
           <div>
-            <div className="mb-1 text-xs text-muted">두께 (nm)</div>
+            <div className="mb-1 text-xs text-muted">
+              {label} ({unit})
+            </div>
             <ul className="flex flex-col gap-0.5 text-xs text-muted tabular-nums">
               {COLORS.map((fill, i) => (
                 <li key={fill} className="flex items-center gap-2">
@@ -120,14 +132,14 @@ export function ThicknessHeatmap({
             <thead className="text-xs text-muted">
               <tr>
                 <th className="py-1 font-medium">측정점</th>
-                <th className="py-1 text-right font-medium">두께</th>
+                <th className="py-1 text-right font-medium">{label}</th>
               </tr>
             </thead>
             <tbody>
               {sites.map((value, i) => (
                 <tr key={i} className="border-t border-grid">
                   <td className="py-1">{siteName(i)}</td>
-                  <td className="py-1 text-right">{value.toFixed(2)} nm</td>
+                  <td className="py-1 text-right">{value.toFixed(2)} {unit}</td>
                 </tr>
               ))}
             </tbody>

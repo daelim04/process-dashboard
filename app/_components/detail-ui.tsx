@@ -1,4 +1,4 @@
-// 웨이퍼 제조·산화 화면이 함께 쓰는 부품
+// 공정 상세 화면이 함께 쓰는 부품
 
 import type { BarRow, MapChoice, MetricSeries } from "../_lib/detail/data";
 import { LineChart } from "./line-chart";
@@ -22,11 +22,16 @@ export function MetricGrid({
 }) {
   return (
     <div className={`grid gap-x-8 gap-y-6 ${columnsClass}`}>
-      {series.map(({ key, metric, group, points, references }) => (
+      {series.map(({ key, metric, group, points, references, cpk }) => (
         <div key={key} className="min-w-0">
           <h3 className="mb-3 text-sm font-medium">
             {group} · {metric.name}{" "}
             <span className="font-normal text-muted">({metric.unit})</span>
+            {typeof cpk === "number" && (
+              <span className="ml-2 text-xs font-normal whitespace-nowrap">
+                {cpk < 1 ? "! " : ""}Cpk {cpk.toFixed(2)}
+              </span>
+            )}
           </h3>
           <LineChart
             name={metric.name}
@@ -126,14 +131,16 @@ export function RunPicker({
   selected,
   pathname,
   query,
+  className = "mb-2",
 }: {
   maps: MapChoice[];
   selected: string;
   pathname: string;
   query: Query;
+  className?: string;
 }) {
   return (
-    <nav aria-label="최근 처리" className="mb-2 flex flex-wrap gap-1">
+    <nav aria-label="최근 처리" className={`flex flex-wrap gap-1 ${className}`}>
       {maps.map((map) => (
         <FilterLink
           key={map.run}

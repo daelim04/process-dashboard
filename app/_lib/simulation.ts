@@ -6,7 +6,7 @@ import { PROCESSES, type ProcessId, type ToolState } from "./processes.ts";
 import type { DataSource, Line, LoadOptions, RawData } from "./source.ts";
 
 const HOUR = 3_600_000;
-const TOOLS_PER_PROCESS = 4;
+export const TOOLS_PER_PROCESS = 4;
 const STATE_BLOCK_HOURS = 6;
 const WAFERS_PER_TOOL_HOUR = 22;
 const DEFECT_WEIGHTS = [0.42, 0.27, 0.19, 0.12];
@@ -26,12 +26,12 @@ const PROFILES: Record<
   photo: {
     toolPrefix: "PHO",
     scrapRate: 0.009,
-    defects: ["CD 이탈", "오버레이 불량", "패턴 결함", "파티클"],
+    defects: ["CD 이탈", "오버레이 불량", "브리지", "단선"],
   },
   etch: {
     toolPrefix: "ETC",
     scrapRate: 0.008,
-    defects: ["식각 잔류물", "과식각", "프로파일 불량", "파티클"],
+    defects: ["식각 잔류물", "언더컷", "과식각", "파티클"],
   },
   cvd: {
     toolPrefix: "CVD",
@@ -80,15 +80,23 @@ function spcSample(process: number, hour: number) {
   return { value: center + z * sigma, excursion };
 }
 
+export const toolName = (process: number, tool: number) =>
+  `${PROFILES[PROCESSES[process].id].toolPrefix}-0${tool + 1}`;
+
+/** 가동 중인 장비 한 대의 시간당 처리 매수 */
+export function toolMoves(process: number, tool: number, hour: number): number {
+  return Math.round(
+    WAFERS_PER_TOOL_HOUR * (0.85 + 0.3 * rand(6, process, tool, hour)),
+  );
+}
+
 /** 한 공정의 한 시간 실적 */
 export function simulateHour(process: number, hour: number) {
   const { scrapRate, defects } = PROFILES[PROCESSES[process].id];
   let moves = 0;
   for (let tool = 0; tool < TOOLS_PER_PROCESS; tool++) {
     if (toolState(process, tool, hour) !== "run") continue;
-    moves += Math.round(
-      WAFERS_PER_TOOL_HOUR * (0.85 + 0.3 * rand(6, process, tool, hour)),
-    );
+    moves += toolMoves(process, tool, hour);
   }
   const spc = spcSample(process, hour);
   const drift = 1 + 0.4 * Math.sin(hour / 37 + process);
@@ -129,7 +137,7 @@ export function simulateToolEvents(process: number, from: number, to: number) {
   const { id } = PROCESSES[process];
   const events: RawData["toolEvents"] = [];
   for (let tool = 0; tool < TOOLS_PER_PROCESS; tool++) {
-    const name = `${PROFILES[id].toolPrefix}-0${tool + 1}`;
+    const name = toolName(process, tool);
     for (const event of toolStateEvents(process, tool, from, to)) {
       events.push({ tool: name, process: id, ...event });
     }

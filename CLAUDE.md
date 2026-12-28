@@ -25,12 +25,13 @@
 - `npm run db:seed` / `db:clear-seed` : DB의 샘플 데이터와 알람 확인 기록을 지우므로 실행 전에 물어볼 것
 
 ### 구조
-- 화면: `/`(종합, `?process=`), `/wafer`(`?step=`, `?tool=`), `/oxidation`(`?method=`, `?tool=`). 공통 `?period=`
+- 화면: `/`(종합, `?process=`), `/wafer`(`?step=`, `?tool=`), `/oxidation`(`?method=`, `?tool=`), `/photo`(`?step=coat|expose|develop`, `?tool=`), `/etch`(`?tool=`). 공통 `?period=`
 - `app/_components/`: `page-shell`(왼쪽 메뉴 + 본문), `side-menu`(8대 공정 메뉴), `panel`(카드·탭), `donut`, `line-chart`, `ui`(KPI `Stat`, 알람, 장비 목록)
-- `app/_lib/`: `data.ts`(종합), `detail/data.ts`(웨이퍼·산화), `detail/live.ts`(웨이퍼 실시간 목업)
+- `app/_lib/`: `data.ts`(종합), `detail/data.ts`(웨이퍼·산화·포토·식각), `detail/live.ts`(웨이퍼 실시간 목업)
+- 포토·식각은 `pattern-dashboard` 하나를 함께 쓴다. 장비·가동 이력·생산량·불량 매수는 종합 현황과 같은 값이어야 한다. 불량 파레토에는 장비 필터가 없다.
 - `prisma/schema.prisma`, `prisma/migrations/`, `prisma.config.ts`. 생성 코드 `app/_lib/generated/`는 커밋하지 않는다(`npx prisma generate`).
 - DB 접속은 `app/_lib/prisma.ts`에서만 만든다. 단순 조회는 Prisma 모델 API, 집계는 `postgres.ts`의 `query()`(값은 반드시 바인딩).
-- 공정 기준은 `app/_lib/processes.ts`, `app/_lib/detail/metrics.ts`에서만 수정한다. 현재 값은 임의 기본값이다.
+- 공정 기준은 `app/_lib/processes.ts`, `app/_lib/detail/metrics.ts`에서만 수정한다. 현재 값은 임의 기본값이다(Cpk 규격 한계 = 중심 ±4σ 포함). 포토 CD와 식각 깊이의 중심·σ는 두 파일에서 같아야 한다.
 - `scripts/db.mts`가 직접 불러오는 `app/_lib` 파일은 import 경로에 `.ts` 확장자를 붙인다.
 
 ### 데이터

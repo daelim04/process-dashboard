@@ -18,6 +18,16 @@ export const detailPostgresSource: DetailSource = {
     return row.hour;
   },
 
+  async defects(process, from, to) {
+    return query<{ name: string; count: number }>(
+      `select defect as name, sum(wafers)::int as count
+         from hourly_scrap
+        where process_id = $1 and hour >= $2::timestamptz and hour < $3::timestamptz
+        group by 1`,
+      [process, timestamp(from), timestamp(to + 1)],
+    );
+  },
+
   async load({ process, tool, from, to, bucketHours, bucketCount }) {
     const origin = timestamp(from);
     const start = timestamp(from - bucketHours * bucketCount);
