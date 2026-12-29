@@ -12,7 +12,7 @@ import { Pareto } from "./pareto";
 import { Panel, TabbedPanel } from "./panel";
 import { ThicknessHeatmap } from "./thickness-heatmap";
 import { ToolStatus } from "./tool-status";
-import { AlarmList, count, FilterGroup, FilterLink, LevelBadge, NoData, percent } from "./ui";
+import { count, DETAIL_GRID, FilterGroup, FilterLink, KpiRow, LevelBadge, NoData } from "./ui";
 import { WaferMap } from "./wafer-map";
 
 /** 증착·이온주입·금속 배선 화면. 공정 애니메이션이 중심이고, 한 번에 한 단계만 보여준다. */
@@ -49,10 +49,6 @@ export async function FilmDashboard({
   const query = { period, step: stepQuery, tool };
   const all = [...data.quality, ...data.inputs];
   const mapMetric = step.quality.find((metric) => metric.id === step.map)!;
-  const processed = current.wafers > 0;
-  const openAlarms = data.alarms.filter((alarm) => !alarm.acknowledged).length;
-  const change = (now: number, before: number | undefined) =>
-    before === undefined || !processed ? null : now - before;
   const measured = selectedMap && (
     <span className="text-xs text-muted">
       {selectedMap.tool} · {selectedMap.time}
@@ -86,44 +82,15 @@ export async function FilmDashboard({
           <PageControls simulated={data.simulated} dataTime={data.dataTime} />
         </div>
 
-        <section
-          aria-label="핵심 지표"
-          className="grid grid-cols-2 gap-y-2 rounded-lg border border-line bg-surface py-2 sm:grid-cols-5 sm:divide-x sm:divide-grid"
-        >
-          <Kpi
-            label="생산량 (양품)"
-            value={`${count(current.output)}매`}
-            change={previous && previous.output > 0 ? (current.output / previous.output - 1) * 100 : null}
+        <div className={DETAIL_GRID}>
+          <KpiRow
+            yieldAside={`양품 ${count(current.output)}매`}
+            current={{ yield: current.wafers === 0 ? null : current.yield, uptime: current.uptime }}
+            previous={previous}
+            yieldTarget={data.yieldTarget}
+            tools={data.tools}
+            alarms={data.alarms}
           />
-          <Kpi
-            label={`수율 (목표 ${percent(data.yieldTarget, 0)})`}
-            value={processed ? percent(current.yield, 2) : "–"}
-            change={change(current.yield * 100, previous?.yield && previous.yield * 100)}
-            unit="%p"
-            digits={2}
-          />
-          <Kpi
-            label="불량률"
-            value={processed ? percent(current.defectRate, 2) : "–"}
-            change={change(current.defectRate * 100, previous ? previous.defectRate * 100 : undefined)}
-            unit="%p"
-            digits={2}
-            lowerIsBetter
-          />
-          <Kpi
-            label="장비 가동률"
-            value={percent(current.uptime, 1)}
-            change={previous && (current.uptime - previous.uptime) * 100}
-            unit="%p"
-          />
-          <Kpi
-            label="미확인 알람"
-            value={`${count(openAlarms)}건`}
-            note={openAlarms > 0 ? "! 확인 필요" : "✓ 모두 확인"}
-          />
-        </section>
-
-        <div className="grid flex-1 gap-3 xl:min-h-[24rem] xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] xl:grid-rows-[minmax(0,1fr)_18.5rem] [@media(min-height:900px)]:2xl:grid-rows-[minmax(0,1fr)_20rem] [@media(max-height:760px)]:xl:grid-rows-[minmax(0,1fr)_16.5rem]">
           <section className="flex min-w-0 flex-col rounded-lg border border-line bg-surface px-4 py-3 xl:min-h-0">
             <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1">
               <h2 className="font-semibold">{step.name} 작업 모습</h2>
@@ -138,8 +105,19 @@ export async function FilmDashboard({
               <KeyValues series={step.key.map((key) => all.find((s) => s.metric.id === key)!)} />
             </div>
           </section>
-          <Panel title="알람" note="미확인 먼저" scroll>
-            <AlarmList alarms={data.alarms} className="max-h-80 xl:max-h-none xl:overflow-visible" />
+          <Panel title="장비와 소모품" note="원은 가동률, 띠는 상태 이력" scroll>
+            <div className="flex min-h-full flex-col gap-2">
+              <div className="flex-1">
+                <ToolStatus tools={data.stepTools} production={data.toolBars} selected={tool} />
+              </div>
+              <div>
+                <h3 className="mb-1 text-xs font-medium">
+                  {step.consumable.name} 사용률{" "}
+                  <span className="font-normal text-muted">· {step.consumable.action} 시점은 최근 속도로 추정</span>
+                </h3>
+                <ConsumableGauge items={data.consumables} spec={step.consumable} />
+              </div>
+            </div>
           </Panel>
           <div className="grid min-w-0 gap-3 xl:grid-cols-2">
             <MetricExplorer key={step.id} quality={data.quality} inputs={data.inputs} />
@@ -180,27 +158,11 @@ export async function FilmDashboard({
                     noMap
                   ),
                 },
-                {
-                  label: "결함 유형",
-                  aside: <span className="text-xs text-muted">{data.periodLabel}</span>,
-                  content: <Pareto rows={data.defects} unit="개" />,
-                },
               ]}
             />
           </div>
-          <Panel title="장비와 소모품" note="원은 가동률, 띠는 상태 이력" scroll>
-            <div className="flex min-h-full flex-col gap-2">
-              <div className="flex-1">
-                <ToolStatus tools={data.stepTools} production={data.toolBars} selected={tool} />
-              </div>
-              <div>
-                <h3 className="mb-1 text-xs font-medium">
-                  {step.consumable.name} 사용률{" "}
-                  <span className="font-normal text-muted">· {step.consumable.action} 시점은 최근 속도로 추정</span>
-                </h3>
-                <ConsumableGauge items={data.consumables} spec={step.consumable} />
-              </div>
-            </div>
+          <Panel title="결함 유형" note={data.periodLabel} scroll>
+            <Pareto rows={data.defects} unit="개" />
           </Panel>
         </div>
       </div>
@@ -208,56 +170,10 @@ export async function FilmDashboard({
   );
 }
 
-/** 한 줄에 다섯 개가 들어가는 지표 */
-function Kpi({
-  label,
-  value,
-  change,
-  unit = "%",
-  digits = 1,
-  lowerIsBetter = false,
-  note,
-}: {
-  label: string;
-  value: string;
-  /** 직전 기간과의 차이 */
-  change?: number | null;
-  unit?: string;
-  digits?: number;
-  lowerIsBetter?: boolean;
-  note?: string;
-}) {
-  const rounded = Number((change ?? 0).toFixed(digits));
-  const tone =
-    rounded === 0
-      ? "text-muted"
-      : rounded > 0 !== lowerIsBetter
-        ? "text-good-ink"
-        : "text-bad-ink";
-  return (
-    <div className="min-w-0 px-4 whitespace-nowrap">
-      <div className="text-xs text-muted">{label}</div>
-      <div className="flex flex-wrap items-baseline gap-x-2 tabular-nums">
-        <strong className="text-2xl leading-tight font-semibold tracking-tight">{value}</strong>
-        <span className="text-xs text-muted">
-          {typeof change === "number" && (
-            <span className={`font-medium ${tone}`} title="직전 기간 대비">
-              {rounded > 0 ? "▲" : rounded < 0 ? "▼" : "–"} {Math.abs(rounded).toFixed(digits)}
-              {unit}
-            </span>
-          )}
-          {typeof change === "number" && note && " · "}
-          {note}
-        </span>
-      </div>
-    </div>
-  );
-}
-
 /** 마지막 측정값과 관리 범위 안의 위치 */
 function KeyValues({ series }: { series: MetricSeries[] }) {
   return (
-    <ul className="flex min-h-0 flex-col justify-around gap-2 [@media(max-height:760px)]:gap-1">
+    <ul className="flex min-h-0 flex-col justify-around gap-2 [@media(max-height:760px)]:gap-0">
       {series.map(({ key, metric, points }) => {
         const value = points.at(-1)?.value;
         return (
@@ -266,8 +182,8 @@ function KeyValues({ series }: { series: MetricSeries[] }) {
               <span className="truncate text-muted">{metric.name}</span>
               {value !== undefined && <LevelBadge level={levelOf(metric, value)} small />}
             </div>
-            <p className="mb-1.5 leading-tight [@media(max-height:760px)]:mb-1 whitespace-nowrap tabular-nums">
-              <strong className="text-2xl font-semibold tracking-tight 2xl:text-3xl [@media(max-height:760px)]:text-lg">
+            <p className="mb-1.5 leading-tight [@media(max-height:760px)]:mb-0.5 [@media(max-height:760px)]:leading-none whitespace-nowrap tabular-nums">
+              <strong className="text-2xl font-semibold tracking-tight 2xl:text-3xl [@media(max-height:760px)]:text-lg [@media(max-height:760px)]:leading-none">
                 {value === undefined ? "–" : value.toFixed(metric.digits)}
               </strong>{" "}
               <span className="text-xs text-muted">{metric.unit}</span>

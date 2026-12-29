@@ -58,7 +58,7 @@ export function MetricExplorer({
         points={points}
         references={references}
         flagLabel="관리한계 이탈"
-        heightClass="h-36 [@media(max-height:760px)]:xl:h-28"
+        heightClass="h-36 xl:h-[max(4rem,calc(45dvh-16.5rem))]"
       />
     </Panel>
   );

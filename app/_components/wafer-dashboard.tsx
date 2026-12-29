@@ -46,7 +46,7 @@ export async function WaferDashboard({
                 pathname={PATH}
                 query={{ ...query, period: id }}
               >
-                {label}
+                {label.replace("최근 ", "")}
               </FilterLink>
             ))}
           </FilterGroup>

@@ -43,7 +43,7 @@ export function WaferMap({
   return (
     <div>
       <div className={`flex flex-wrap items-center ${compact ? "gap-4" : "gap-6"}`}>
-        <div className={`relative w-full ${compact ? "max-w-28 [@media(max-height:760px)]:max-w-24" : "max-w-72"}`}>
+        <div className={`relative w-full ${compact ? "max-w-28 [@media(max-height:760px)]:max-w-24 [@media(min-width:1800px)_and_(min-height:960px)]:max-w-60" : "max-w-72"}`}>
           <svg
             viewBox="-1.05 -1.05 2.1 2.1"
             className="w-full"

@@ -3,6 +3,7 @@ import { acknowledgeAlarm } from "../actions";
 import type { Alarm, Tool } from "../_lib/common";
 import type { Level } from "../_lib/detail/metrics";
 import type { ToolState } from "../_lib/processes";
+import { Panel } from "./panel";
 import { SubmitButton } from "./submit-button";
 
 export const percent = (ratio: number, digits = 1) =>
@@ -58,7 +59,7 @@ export function FilterLink({
       }}
       scroll={false}
       aria-current={active ? "true" : undefined}
-      className={`rounded-md px-2.5 py-1.5 text-sm ${
+      className={`rounded-md px-2.5 py-1.5 text-sm max-[1439px]:xl:px-1.5 ${
         active ? "bg-ink font-medium text-page" : "hover:bg-grid"
       }`}
     >
@@ -76,53 +77,111 @@ export function NoData() {
   );
 }
 
-export function Stat({
+/** 공정 상세 화면이 함께 쓰는 배치. 첫 행은 KpiRow이고, 좌우 카드가 같은 행을 써서 위아래 선이 맞는다. */
+export const DETAIL_GRID =
+  "grid flex-1 gap-3 xl:min-h-[34rem] xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] xl:grid-rows-[minmax(9.5rem,auto)_minmax(0,11fr)_minmax(0,9fr)] [@media(max-height:760px)]:xl:grid-rows-[minmax(7.5rem,auto)_minmax(0,11fr)_minmax(0,9fr)]";
+
+type Totals = { yield: number; uptime: number };
+
+/** 모든 화면의 첫 행: 핵심 지표 카드 3개와 그 옆의 실시간 알람. 그리드의 두 칸을 채운다. */
+export function KpiRow({
+  yieldLabel = "공정 수율",
+  yieldTarget,
+  yieldAside,
+  uptimeAside,
+  current,
+  previous,
+  tools,
+  alarms,
+  onAcknowledge,
+}: {
+  yieldLabel?: string;
+  yieldTarget: number;
+  /** 카드 오른쪽 위에 적는 생산 실적 */
+  yieldAside?: string;
+  uptimeAside?: string;
+  /** 처리한 웨이퍼가 없으면 수율은 null */
+  current: { yield: number | null; uptime: number };
+  previous: Totals | null;
+  tools: Pick<Tool, "state">[];
+  alarms: Alarm[];
+  onAcknowledge?: (id: string) => boolean;
+}) {
+  const open = alarms.filter((alarm) => !alarm.acknowledged).length;
+  return (
+    <>
+      <section aria-label="핵심 지표" className="grid gap-3 sm:grid-cols-3">
+        <Stat
+          label={yieldLabel}
+          aside={yieldAside}
+          value={current.yield === null ? "–" : percent(current.yield, 2)}
+          delta={previous && current.yield !== null ? (current.yield - previous.yield) * 100 : null}
+          digits={2}
+          note={`목표 ${percent(yieldTarget, 0)}`}
+        >
+          {current.yield !== null && <Gauge value={current.yield} target={yieldTarget} />}
+        </Stat>
+        <Stat
+          label="장비 가동률"
+          aside={uptimeAside}
+          value={percent(current.uptime, 1)}
+          delta={previous && (current.uptime - previous.uptime) * 100}
+        >
+          <StateBand tools={tools} />
+        </Stat>
+        <Stat label="미확인 알람" value={count(open)} note="최근 24시간 기준">
+          <AlarmSplit alarms={alarms} />
+        </Stat>
+      </section>
+      <Panel title="실시간 알람" note="미확인 먼저" scroll>
+        <AlarmList
+          alarms={alarms}
+          onAcknowledge={onAcknowledge}
+          className="max-h-80 xl:max-h-none xl:overflow-visible"
+        />
+      </Panel>
+    </>
+  );
+}
+
+function Stat({
   label,
+  aside,
   value,
   delta,
-  deltaUnit = "%",
   digits = 1,
-  lowerIsBetter = false,
   note,
-  compact = false,
   children,
 }: {
   label: string;
+  aside?: string;
   value: string;
+  /** 직전 기간과의 차이(%p) */
   delta?: number | null;
-  deltaUnit?: string;
   digits?: number;
-  lowerIsBetter?: boolean;
   note?: string;
-  /** 공정별 핵심 항목이 주인공인 화면에서 쓰는 낮은 카드 */
-  compact?: boolean;
   /** 카드 아래의 보조 그림 */
   children?: React.ReactNode;
 }) {
   const rounded = Number((delta ?? 0).toFixed(digits));
-  const improved = lowerIsBetter ? rounded < 0 : rounded > 0;
-  const tone =
-    rounded === 0 ? "text-muted" : improved ? "text-good-ink" : "text-bad-ink";
+  const tone = rounded === 0 ? "text-muted" : rounded > 0 ? "text-good-ink" : "text-bad-ink";
   return (
-    <div className={`flex min-w-0 flex-col justify-between gap-1 rounded-lg border border-line bg-surface px-4 ${
-        compact
-          ? "py-2"
-          : "min-h-[8.5rem] py-3 [@media(max-height:760px)]:min-h-0 [@media(max-height:760px)]:py-2"
-      }`}>
-      <div className={`font-medium text-muted ${compact ? "text-sm" : "text-base"}`}>{label}</div>
-      <div className={`leading-none font-semibold tracking-tight ${
-          compact ? "text-3xl" : "text-[2.75rem] 2xl:text-6xl [@media(max-height:760px)]:text-4xl"
-        }`}>
+    <div className="flex min-h-[8.5rem] min-w-0 flex-col justify-between gap-1 rounded-lg border border-line bg-surface px-4 py-3 [@media(max-height:760px)]:min-h-0 [@media(max-height:760px)]:py-2">
+      <div className="flex items-baseline justify-between gap-2 whitespace-nowrap">
+        <span className="text-base font-medium text-muted">{label}</span>
+        {aside && <span className="truncate text-xs text-muted tabular-nums">{aside}</span>}
+      </div>
+      <div className="text-[2.75rem] leading-none font-semibold tracking-tight 2xl:text-6xl [@media(max-height:760px)]:text-4xl">
         {value}
       </div>
-      {children}
+      {/* 보조 그림의 높이가 달라도 숫자 줄이 카드끼리 맞게 한다. */}
+      <div className="flex min-h-[1.875rem] flex-col justify-center">{children}</div>
       <div className="text-xs text-muted">
         {typeof delta === "number" && (
           <>
             <span className={`text-sm font-medium ${tone}`}>
               {rounded > 0 ? "▲ +" : rounded < 0 ? "▼ −" : ""}
-              {Math.abs(rounded).toFixed(digits)}
-              {deltaUnit}
+              {Math.abs(rounded).toFixed(digits)}%p
             </span>{" "}
             직전 대비
           </>
@@ -135,7 +194,7 @@ export function Stat({
 }
 
 /** 목표 눈금이 있는 수율 막대. 차이가 보이도록 목표 아래 구간만 확대한다. */
-export function Gauge({ value, target }: { value: number; target: number }) {
+function Gauge({ value, target }: { value: number; target: number }) {
   const floor = target - (1 - target) * 2;
   const position = (ratio: number) =>
     `${Math.min(100, Math.max(0, ((ratio - floor) / (1 - floor)) * 100))}%`;
@@ -161,7 +220,7 @@ export const STATE_COLORS: Record<ToolState, string> = {
 };
 
 /** 지금 장비가 어떤 상태인지 대수 비율로 보여준다. */
-export function StateBand({ tools }: { tools: Pick<Tool, "state">[] }) {
+function StateBand({ tools }: { tools: Pick<Tool, "state">[] }) {
   const counts = (Object.keys(STATE_COLORS) as ToolState[])
     .map((state) => ({ state, n: tools.filter((t) => t.state === state).length }))
     .filter(({ n }) => n > 0);
@@ -180,7 +239,7 @@ export function StateBand({ tools }: { tools: Pick<Tool, "state">[] }) {
 }
 
 /** 미확인 알람의 심각도별 건수 */
-export function AlarmSplit({ alarms }: { alarms: Alarm[] }) {
+function AlarmSplit({ alarms }: { alarms: Alarm[] }) {
   const open = alarms.filter((alarm) => !alarm.acknowledged);
   const critical = open.filter((alarm) => alarm.severity === "critical").length;
   return (
@@ -194,7 +253,7 @@ export function AlarmSplit({ alarms }: { alarms: Alarm[] }) {
 }
 
 /** onAcknowledge가 true를 반환하면 서버에 보내지 않고 화면에서만 확인 처리한다. */
-export function AlarmList({
+function AlarmList({
   alarms,
   onAcknowledge,
   className = "max-h-80",

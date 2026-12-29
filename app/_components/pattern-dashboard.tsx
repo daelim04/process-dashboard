@@ -23,17 +23,13 @@ import { Panel, TabbedPanel } from "./panel";
 import { ToolStatus } from "./tool-status";
 import { ThicknessHeatmap } from "./thickness-heatmap";
 import {
-  AlarmList,
-  AlarmSplit,
   count,
   FilterGroup,
   FilterLink,
-  Gauge,
   NoData,
-  percent,
-  Stat,
-  StateBand,
   ToolSummary,
+  DETAIL_GRID,
+  KpiRow,
 } from "./ui";
 import { WaferMap } from "./wafer-map";
 
@@ -68,7 +64,6 @@ export async function PatternDashboard({
 
   const { current, previous, hourly, selectedMap } = data;
   const query = { period, step, tool };
-  const openAlarms = data.alarms.filter((alarm) => !alarm.acknowledged);
   const noMap = <p className="text-sm text-muted">조건에 맞는 측정 결과가 없습니다.</p>;
   const picker = selectedMap && (
     <RunPicker
@@ -78,6 +73,33 @@ export async function PatternDashboard({
       query={query}
       className=""
     />
+  );
+
+  const mapTitle = `${spec.map.name} 분포`;
+  const distribution = selectedMap?.sites ? (
+    <ThicknessHeatmap
+      key={selectedMap.run}
+      sites={selectedMap.sites}
+      uniformity={uniformityOf(selectedMap.sites)}
+      name={`${selectedMap.tool} ${selectedMap.time}`}
+      label={spec.map.name}
+      unit={spec.map.unit}
+      compact
+      narrow
+    />
+  ) : (
+    noMap
+  );
+  const defects = selectedMap ? (
+    <WaferMap
+      key={selectedMap.run}
+      defects={selectedMap.defects}
+      kinds={spec.defectKinds}
+      name={`${selectedMap.tool} ${selectedMap.time}`}
+      compact
+    />
+  ) : (
+    noMap
   );
 
   const stageName = PHOTO_STAGES.find((s) => s.id === step)?.name;
@@ -107,7 +129,7 @@ export async function PatternDashboard({
                 pathname={path}
                 query={{ ...query, period: id }}
               >
-                {label}
+                {label.replace("최근 ", "")}
               </FilterLink>
             ))}
           </FilterGroup>
@@ -129,66 +151,16 @@ export async function PatternDashboard({
           <PageControls simulated={data.simulated} dataTime={data.dataTime} />
         </div>
 
-        <section aria-label="핵심 지표" className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-          <Stat
-            compact
-            label="생산량 (WPH)"
-            value={count(Math.round(hourly.current))}
-            delta={
-              hourly.previous ? (hourly.current / hourly.previous - 1) * 100 : null
-            }
-            note={`양품 ${count(current.output)}매`}
+        <div className={DETAIL_GRID}>
+          <KpiRow
+            yieldAside={`양품 ${count(current.output)}매`}
+            uptimeAside={`시간당 ${count(Math.round(hourly.current))}매`}
+            current={{ yield: current.wafers === 0 ? null : current.yield, uptime: current.uptime }}
+            previous={previous}
+            yieldTarget={data.yieldTarget}
+            tools={data.tools}
+            alarms={data.alarms}
           />
-          <Stat
-            compact
-            label="공정 수율"
-            value={current.wafers === 0 ? "–" : percent(current.yield, 2)}
-            delta={
-              previous && current.wafers > 0
-                ? (current.yield - previous.yield) * 100
-                : null
-            }
-            deltaUnit="%p"
-            digits={2}
-            note={`목표 ${percent(data.yieldTarget, 0)}`}
-          >
-            {current.wafers > 0 && (
-              <Gauge value={current.yield} target={data.yieldTarget} />
-            )}
-          </Stat>
-          <Stat
-            compact
-            label="불량률"
-            value={current.wafers === 0 ? "–" : percent(current.defectRate, 2)}
-            delta={
-              previous && current.wafers > 0
-                ? (current.defectRate - previous.defectRate) * 100
-                : null
-            }
-            deltaUnit="%p"
-            digits={2}
-            lowerIsBetter
-          />
-          <Stat
-            compact
-            label="장비 가동률"
-            value={percent(current.uptime, 1)}
-            delta={previous && (current.uptime - previous.uptime) * 100}
-            deltaUnit="%p"
-          >
-            <StateBand tools={data.tools} />
-          </Stat>
-          <Stat
-            compact
-            label="미확인 알람"
-            value={count(openAlarms.length)}
-            note="현재 고장 및 최근 24시간 이탈"
-          >
-            <AlarmSplit alarms={data.alarms} />
-          </Stat>
-        </section>
-
-        <div className="grid flex-1 gap-3 xl:min-h-[24rem] xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] xl:grid-rows-[minmax(0,1fr)_16.5rem] [@media(max-height:760px)]:xl:grid-rows-[minmax(0,1fr)_14rem]">
           <TabbedPanel
             title={`${stageName ?? spec.name} 핵심 항목`}
             note={spec.flow.join(" → ")}
@@ -227,70 +199,6 @@ export async function PatternDashboard({
                 },
             ]}
           />
-          <Panel title="알람" note="미확인 먼저" scroll>
-            <AlarmList
-              alarms={data.alarms}
-              className="max-h-80 xl:max-h-none xl:overflow-visible"
-            />
-          </Panel>
-          <div className="grid min-w-0 gap-3 xl:grid-cols-2">
-            {focus ?? (
-              <Panel title="불량 유형 파레토" note={paretoNote} scroll>
-                <Pareto rows={data.pareto} />
-              </Panel>
-            )}
-            <TabbedPanel
-              title="웨이퍼 분석"
-              tabs={[
-                  {
-                    label: `${spec.map.name} 분포`,
-                    aside: picker,
-                    content: selectedMap?.sites ? (
-                      <>
-                        <ThicknessHeatmap
-                          key={selectedMap.run}
-                          sites={selectedMap.sites}
-                          uniformity={uniformityOf(selectedMap.sites)}
-                          name={`${selectedMap.tool} ${selectedMap.time}`}
-                          label={spec.map.name}
-                          unit={spec.map.unit}
-                          compact
-                          narrow
-                        />
-                      </>
-                    ) : (
-                      noMap
-                    ),
-                  },
-                  {
-                    label: "결함 위치",
-                    aside: picker,
-                    content: selectedMap ? (
-                      <>
-                        <WaferMap
-                          key={selectedMap.run}
-                          defects={selectedMap.defects}
-                          kinds={spec.defectKinds}
-                          name={`${selectedMap.tool} ${selectedMap.time}`}
-                          compact
-                        />
-                      </>
-                    ) : (
-                      noMap
-                    ),
-                  },
-                  ...(focus
-                    ? [
-                        {
-                          label: "불량 파레토",
-                          aside: <span className="text-xs text-muted">{paretoNote}</span>,
-                          content: <Pareto rows={data.pareto} />,
-                        },
-                      ]
-                    : []),
-              ]}
-            />
-          </div>
           <Panel
             title={`${spec.name} 장비 상태`}
             note="원은 가동률, 띠는 상태 이력"
@@ -302,6 +210,32 @@ export async function PatternDashboard({
             }
           >
             <ToolStatus tools={data.tools} />
+          </Panel>
+          <div className="grid min-w-0 gap-3 xl:grid-cols-2">
+            {focus ? (
+              <>
+                {focus}
+                <TabbedPanel
+                  title="웨이퍼 분석"
+                  tabs={[
+                    { label: mapTitle, aside: picker, content: distribution },
+                    { label: "결함 위치", aside: picker, content: defects },
+                  ]}
+                />
+              </>
+            ) : (
+              <>
+                <Panel title={mapTitle} aside={picker} scroll>
+                  {distribution}
+                </Panel>
+                <Panel title="결함 위치" aside={picker} scroll>
+                  {defects}
+                </Panel>
+              </>
+            )}
+          </div>
+          <Panel title="불량 유형 파레토" note={paretoNote} scroll>
+            <Pareto rows={data.pareto} />
           </Panel>
         </div>
       </div>
@@ -337,7 +271,7 @@ function EndpointPanel({ series }: { series: MetricSeries[] }) {
         references={[]}
         compare={{ name: "EPD 검출 시간", values }}
         flagLabel="관리한계 이탈"
-        heightClass="h-40 xl:h-28 [@media(max-height:760px)]:h-20"
+        heightClass="h-40 xl:h-[max(4.5rem,calc(45dvh-16.25rem))]"
       />
     </Panel>
   );

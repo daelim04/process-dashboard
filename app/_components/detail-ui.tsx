@@ -148,8 +148,8 @@ export function RunPicker({
           pathname={pathname}
           query={{ ...query, run: map.run }}
         >
-          <span className="text-xs">
-            {map.tool} · {map.time}
+          <span className="text-xs whitespace-nowrap" title={`${map.tool} · ${map.time}`}>
+            {map.tool} {map.time.slice(-5)}
           </span>
         </FilterLink>
       ))}

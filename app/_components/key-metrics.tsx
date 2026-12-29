@@ -96,7 +96,7 @@ export function MetricRows({
   const items = toItems(series, live);
   if (items.length === 0) return <Empty />;
   return (
-    <ul className={`flex flex-1 flex-col justify-around ${trend ? "gap-2 pb-1 [@media(max-height:760px)]:gap-1" : "gap-1"}`}>
+    <ul className={`flex flex-1 flex-col justify-around ${trend ? "gap-2 pb-1 [@media(max-height:760px)]:gap-1" : "gap-0.5"}`}>
       {items.map(({ series: s, value }) => (
         <li key={s.key} className={trend ? "flex min-h-0 flex-1 flex-col" : ""}>
           <div className="mb-0.5 flex items-center justify-between gap-2 text-sm whitespace-nowrap">
@@ -146,7 +146,7 @@ export function RangeBar({
         />
       </div>
       {labels && (
-        <div className="mt-1 flex justify-between text-[11px] leading-tight text-muted tabular-nums">
+        <div className="mt-1 flex justify-between [@media(max-height:760px)]:xl:hidden text-[11px] leading-tight text-muted tabular-nums">
           <span>{upperOnly ? "0" : `LCL ${text(lower)}`}</span>
           {!upperOnly && <span>기준 {text(center)}</span>}
           <span>UCL {text(upper)}</span>

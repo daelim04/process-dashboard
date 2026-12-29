@@ -7,19 +7,15 @@ import { PageControls } from "./page-controls";
 import { PageShell } from "./page-shell";
 import { Panel, TabbedPanel } from "./panel";
 import {
-  AlarmList,
-  AlarmSplit,
   count,
   FilterGroup,
   FilterLink,
-  Gauge,
   LineTiles,
   NoData,
   percent,
-  Stat,
-  StateBand,
   ToolSummary,
   ToolTiles,
+  KpiRow,
 } from "./ui";
 
 export async function Dashboard({
@@ -38,7 +34,6 @@ export async function Dashboard({
     );
   }
   const { current, previous } = data;
-  const openAlarms = data.alarms.filter((alarm) => !alarm.acknowledged);
   const single = data.spc.length === 1;
   const yieldName = process === null ? "누적 수율" : "공정 수율";
 
@@ -49,57 +44,23 @@ export async function Dashboard({
           <FilterGroup label="기간">
             {periodOptions.map(({ id, label }) => (
               <FilterLink key={id} active={id === period} query={{ period: id, process }}>
-                {label}
+                {label.replace("최근 ", "")}
               </FilterLink>
             ))}
           </FilterGroup>
           <PageControls simulated={data.simulated} dataTime={data.dataTime} />
         </div>
 
-        <section aria-label="핵심 지표" className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-          <Stat
-            label={yieldName}
-            value={percent(current.yield, 2)}
-            delta={previous && (current.yield - previous.yield) * 100}
-            deltaUnit="%p"
-            digits={2}
-            note={`목표 ${percent(data.yieldTarget, 0)}`}
-          >
-            <Gauge value={current.yield} target={data.yieldTarget} />
-          </Stat>
-          <Stat
-            label="처리량 (Moves)"
-            value={count(current.moves)}
-            delta={previous && (current.moves / previous.moves - 1) * 100}
+        <div className="grid flex-1 gap-3 xl:min-h-[38rem] xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] xl:grid-rows-[minmax(9.5rem,auto)_minmax(0,1fr)_auto_14.5rem] [@media(max-height:760px)]:xl:grid-rows-[minmax(7.5rem,auto)_minmax(0,1fr)_auto_13rem]">
+          <KpiRow
+            yieldLabel={yieldName}
+            yieldAside={`처리량 ${count(current.moves)}`}
+            current={current}
+            previous={previous}
+            yieldTarget={data.yieldTarget}
+            tools={data.tools}
+            alarms={data.alarms}
           />
-          <Stat
-            label="불량 웨이퍼"
-            value={count(current.scrap)}
-            delta={
-              previous && previous.scrap > 0
-                ? (current.scrap / previous.scrap - 1) * 100
-                : null
-            }
-            lowerIsBetter
-          />
-          <Stat
-            label="장비 가동률"
-            value={percent(current.uptime)}
-            delta={previous && (current.uptime - previous.uptime) * 100}
-            deltaUnit="%p"
-          >
-            <StateBand tools={data.tools} />
-          </Stat>
-          <Stat
-            label="미확인 알람"
-            value={count(openAlarms.length)}
-            note="현재 고장 및 최근 24시간 이탈"
-          >
-            <AlarmSplit alarms={data.alarms} />
-          </Stat>
-        </section>
-
-        <div className="grid flex-1 gap-3 xl:min-h-[30rem] xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] xl:grid-rows-[minmax(0,1fr)_auto_14.5rem] [@media(max-height:760px)]:xl:grid-rows-[minmax(0,1fr)_auto_13rem]">
             <TabbedPanel
               title={`${yieldName} · SPC`}
               note={data.periodLabel}
@@ -115,7 +76,7 @@ export async function Dashboard({
                       references={[
                         { label: "목표", value: Math.round(data.yieldTarget * 100) },
                       ]}
-                      heightClass="h-56 xl:h-[max(4.5rem,calc(100dvh-44.5rem))]"
+                      heightClass="h-56 xl:h-[max(3.5rem,calc(100dvh-45.5rem))]"
                     />
                   ),
                 },
@@ -149,7 +110,7 @@ export async function Dashboard({
                             ]}
                             flagLabel="관리한계 이탈"
                             heightClass={
-                              single ? "h-56 xl:h-[max(5rem,calc(100dvh-45rem))]" : "h-32"
+                              single ? "h-56 xl:h-[max(3.5rem,calc(100dvh-46rem))]" : "h-32"
                             }
                           />
                         </div>
@@ -159,10 +120,22 @@ export async function Dashboard({
                 },
               ]}
             />
-            <Panel title="알람" note="미확인 먼저" scroll>
-              <AlarmList
-                alarms={data.alarms}
-                className="max-h-80 xl:max-h-none xl:overflow-visible"
+            <Panel
+              title="전체 장비 상태"
+              note="%는 가동률"
+              scroll
+              className="xl:row-span-3"
+              toolbar={
+                <div className="mb-2">
+                  <ToolSummary tools={data.tools} />
+                </div>
+              }
+            >
+              <ToolTiles
+                dense={data.tools.length > 24}
+                tools={data.tools.toSorted(
+                  (a, b) => Number(a.state === "run") - Number(b.state === "run"),
+                )}
               />
             </Panel>
             <section
@@ -177,24 +150,6 @@ export async function Dashboard({
                 <LineTiles lines={data.lines} />
               </div>
             </section>
-            <Panel
-              title="전체 장비 상태"
-              note="%는 가동률"
-              scroll
-              className="xl:row-span-2"
-              toolbar={
-                <div className="mb-2">
-                  <ToolSummary tools={data.tools} />
-                </div>
-              }
-            >
-              <ToolTiles
-                dense={data.tools.length > 12}
-                tools={data.tools.toSorted(
-                  (a, b) => Number(a.state === "run") - Number(b.state === "run"),
-                )}
-              />
-            </Panel>
             <div className="grid gap-3 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
               <Panel title="불량 유형" scroll>
                 <div className="flex h-full items-center justify-center">

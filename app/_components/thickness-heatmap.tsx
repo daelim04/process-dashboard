@@ -65,7 +65,7 @@ export function ThicknessHeatmap({
   return (
     <div>
       <div className={`flex flex-wrap items-center ${narrow ? "gap-2 min-[1440px]:gap-3" : compact ? "gap-4" : "gap-6"}`}>
-        <div className={`relative w-full ${narrow ? "max-w-28 max-[1439px]:max-w-20 [@media(max-height:760px)]:max-w-20" : compact ? "max-w-36" : "max-w-72"}`}>
+        <div className={`relative w-full ${narrow ? "max-w-28 max-[1439px]:max-w-20 [@media(max-height:760px)]:max-w-20 [@media(min-width:1800px)_and_(min-height:960px)]:max-w-60" : compact ? "max-w-36" : "max-w-72"}`}>
           <svg
             viewBox="-1.05 -1.05 2.1 2.1"
             className="w-full"

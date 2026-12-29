@@ -26,17 +26,14 @@ import { StepAnimation } from "./step-animation";
 import { StepScene } from "./step-scene";
 import { ToolStatus } from "./tool-status";
 import {
-  AlarmList,
-  AlarmSplit,
   count,
-  Gauge,
   LevelBadge,
   percent,
-  Stat,
   StateBadge,
-  StateBand,
   ToolSummary,
   ToolTiles,
+  DETAIL_GRID,
+  KpiRow,
 } from "./ui";
 
 type Totals = { yield: number; uptime: number };
@@ -124,7 +121,6 @@ export function WaferLive(props: WaferLiveProps) {
   const alarms = [...liveAlarms, ...props.alarms].sort(
     (a, b) => Number(a.acknowledged) - Number(b.acknowledged) || b.at - a.at,
   );
-  const openAlarms = alarms.filter((alarm) => !alarm.acknowledged).length;
 
   function acknowledgeLive(id: string): boolean {
     if (!state.alarms.some((alarm) => alarm.id === id)) return false;
@@ -155,37 +151,17 @@ export function WaferLive(props: WaferLiveProps) {
   const stepTools = tools.filter((tool) => tool.step === sceneStep);
   // 좌우 카드가 같은 행을 쓰게 해 위아래 선을 맞춘다.
   return (
-    <div className="grid flex-1 gap-3 xl:min-h-[34rem] xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] xl:grid-rows-[minmax(9.5rem,auto)_minmax(0,11fr)_minmax(0,9fr)] [@media(max-height:760px)]:xl:grid-rows-[minmax(7.5rem,auto)_minmax(0,11fr)_minmax(0,9fr)]">
-      <section aria-label="핵심 지표" className="grid gap-3 sm:grid-cols-3">
-        <Stat
-          label={single ? "단계 수율" : "누적 수율"}
-          value={hasWafers ? percent(totalYield, 2) : "–"}
-          delta={previous && hasWafers ? (totalYield - previous.yield) * 100 : null}
-          deltaUnit="%p"
-          note={`목표 ${percent(props.yieldTarget, 0)}`}
-        >
-          {hasWafers && <Gauge value={totalYield} target={props.yieldTarget} />}
-        </Stat>
-        <Stat
-          label="장비 가동률"
-          value={percent(uptime, 1)}
-          delta={previous && (uptime - previous.uptime) * 100}
-          deltaUnit="%p"
-        >
-          <StateBand tools={filtered} />
-        </Stat>
-        <Stat label="미확인 알람" value={count(openAlarms)} note="최근 24시간 기준">
-          <AlarmSplit alarms={alarms} />
-        </Stat>
-      </section>
-
-      <Panel title="실시간 알람" aside={<Muted>미확인 항목 먼저</Muted>} scroll>
-        <AlarmList
-          alarms={alarms}
-          onAcknowledge={acknowledgeLive}
-          className="max-h-80 xl:max-h-none xl:overflow-visible"
-        />
-      </Panel>
+    <div className={DETAIL_GRID}>
+      <KpiRow
+        yieldLabel={single ? "공정 수율" : "누적 수율"}
+        yieldAside={single ? `양품 ${count(bars[0].output)}매` : undefined}
+        current={{ yield: hasWafers ? totalYield : null, uptime }}
+        previous={previous}
+        yieldTarget={props.yieldTarget}
+        tools={filtered}
+        alarms={alarms}
+        onAcknowledge={acknowledgeLive}
+      />
 
       {step === null && !single ? (
         <Panel title="공정 흐름" aside={live && <LiveClock now={state.now} />} scroll>
