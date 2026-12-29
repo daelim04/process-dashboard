@@ -121,7 +121,7 @@ async function seed(tx: Prisma.TransactionClient) {
   });
   const events: { tool: string; process: string; state: string; startedAt: number }[] = [
     ...PROCESSES.flatMap((_, i) => simulateToolEvents(i, from, to)),
-    // 포토·식각 장비의 이력은 위에서 이미 넣었다.
+    // 종합 현황과 함께 쓰는 장비의 이력은 위에서 이미 넣었다.
     ...DETAIL_TOOLS.filter((tool) => !tool.shared).flatMap((tool) =>
       simulateDetailToolEvents(tool, from, to).map((e) => ({
         ...e,

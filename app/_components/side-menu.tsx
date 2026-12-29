@@ -1,10 +1,13 @@
 import Link from "next/link";
 import type { DetailTool } from "../_lib/detail/data";
 import {
+  FILMS,
   METHODS,
   PHOTO_STAGES,
   RECIPES,
   WAFER_STEPS,
+  type FilmId,
+  type FilmSpec,
 } from "../_lib/detail/metrics";
 
 type Href = { pathname: string; query?: Record<string, string> };
@@ -13,7 +16,7 @@ type Item = { label: string; href?: Href; active?: boolean; children?: Item[] };
 type Section = { label: string; icon: keyof typeof ICONS; items: Item[] };
 
 export type MenuSelection = {
-  path: "/" | "/wafer" | "/oxidation" | "/photo" | "/etch";
+  path: "/" | "/wafer" | "/oxidation" | "/photo" | "/etch" | FilmSpec["path"];
   period?: string;
   process?: string | null;
   step?: string | null;
@@ -54,16 +57,20 @@ function Icon({ name }: { name: keyof typeof ICONS }) {
 
 const soon = (...labels: string[]): Item[] => labels.map((label) => ({ label }));
 
-function sections({ path, period, process, step, method, tool, tools = [] }: MenuSelection) {
+function sections({ path, period, step, method, tool, tools = [] }: MenuSelection) {
   const href = (pathname: string, query: Record<string, string> = {}): Href => ({
     pathname,
     query: period ? { period, ...query } : query,
   });
-  const main = (label: string, id: string): Item => ({
-    label,
-    href: href("/", { process: id }),
-    active: path === "/" && process === id,
-  });
+  const film = (id: FilmId): Item[] => {
+    const { path: own, steps } = FILMS[id];
+    return steps.map(({ id: stepId, name }, i) => ({
+      label: name,
+      href: href(own, steps.length > 1 ? { step: stepId } : {}),
+      // 주소에 단계가 없으면 첫 단계를 보여준다.
+      active: path === own && (step ? step === stepId : i === 0),
+    }));
+  };
   const onWafer = path === "/wafer";
   const onOxidation = path === "/oxidation";
   const onPhoto = path === "/photo";
@@ -126,12 +133,12 @@ function sections({ path, period, process, step, method, tool, tools = [] }: Men
     {
       label: "증착·이온주입",
       icon: "deposition",
-      items: [main("증착", "cvd"), main("이온주입", "implant")],
+      items: [...film("cvd"), ...film("implant")],
     },
     {
       label: "금속 배선",
       icon: "metal",
-      items: [main("CMP", "cmp"), ...soon("배선 증착")],
+      items: film("metal"),
     },
     { label: "EDS 검사", icon: "test", items: soon("전기 특성 검사", "불량 선별·수선") },
     { label: "패키징", icon: "package", items: soon("칩 절단", "접착·배선", "성형·최종 검사") },

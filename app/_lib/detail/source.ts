@@ -32,7 +32,7 @@ export type DetailRaw = {
     wafers: number;
     scrap: number;
   }[];
-  /** 산화 방식·구간·항목별 마지막 측정값 */
+  /** 단계·산화 방식·구간·항목별 마지막 측정값 */
   byBucket: (Measurement & { bucket: number })[];
   /** 최근 24시간의 모든 측정값. 장비 필터를 적용하지 않는다. */
   recent: (Measurement & { at: number })[];
@@ -53,7 +53,7 @@ export type RunMap = {
   method: Method | null;
   at: number;
   defects: { x: number; y: number; kind: string }[];
-  /** THICKNESS_SITES 순서의 측정값(산화 두께, CD, 식각률) */
+  /** THICKNESS_SITES 순서의 측정값(산화 두께, CD, 식각률, 막 두께, 면저항) */
   sites: number[] | null;
 };
 
@@ -76,6 +76,14 @@ export interface DetailSource {
     from: number,
     to: number,
   ): Promise<{ name: string; count: number }[]>;
+  /** [from, to] 시간에 검사한 결함의 종류별 개수 */
+  defectKinds(options: {
+    process: DetailProcessId;
+    step: string;
+    tool: string | null;
+    from: number;
+    to: number;
+  }): Promise<{ name: string; count: number }[]>;
   /** 최근 처리의 결함 위치 또는 49점 분포(최신순) */
   recentMaps(options: MapOptions): Promise<RunMap[]>;
   acknowledgedAlarms(ids: string[]): Promise<Set<string>>;

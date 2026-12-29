@@ -1,7 +1,10 @@
 @import "tailwindcss";
 
+/* 화면 모드는 <html data-theme>이 정한다. layout.tsx의 스크립트가 첫 화면 전에 넣는다. */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
   --page: #f9f9f9;
   --surface: #ffffff;
   --ink: #191919;
@@ -26,29 +29,28 @@
   --bad-ink: #b42324;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --page: #0b0b0b;
-    --surface: #191919;
-    --ink: #efefef;
-    --muted: #9c9c9c;
-    --grid: #303030;
-    --axis: #474747;
-    --line: rgb(255 255 255 / 0.1);
-    --accent: #338ced;
-    --series-2: #e76624;
-    --series-3: #00a888;
-    --series-4: #d28e05;
-    --series-5: #e24d8b;
-    --series-6: #0aac23;
-    --seq-1: #0e3d7e;
-    --seq-2: #1757ac;
-    --seq-3: #257de0;
-    --seq-4: #6aabf1;
-    --seq-5: #b6d5f8;
-    --good-ink: #53c556;
-    --bad-ink: #f08a8a;
-  }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0b0b0b;
+  --surface: #191919;
+  --ink: #efefef;
+  --muted: #9c9c9c;
+  --grid: #303030;
+  --axis: #474747;
+  --line: rgb(255 255 255 / 0.1);
+  --accent: #338ced;
+  --series-2: #e76624;
+  --series-3: #00a888;
+  --series-4: #d28e05;
+  --series-5: #e24d8b;
+  --series-6: #0aac23;
+  --seq-1: #0e3d7e;
+  --seq-2: #1757ac;
+  --seq-3: #257de0;
+  --seq-4: #6aabf1;
+  --seq-5: #b6d5f8;
+  --good-ink: #53c556;
+  --bad-ink: #f08a8a;
 }
 
 @theme inline {
@@ -69,4 +71,61 @@
   --color-warning: #fbb315;
   --color-critical: #dc3c3d;
   --font-sans: system-ui, -apple-system, "Segoe UI", "Malgun Gothic", sans-serif;
+}
+
+/* 공정 애니메이션(step-animation.tsx, step-scene.tsx, film-scene.tsx) */
+@keyframes step-shift {
+  to { transform: translate(var(--dx, 0), var(--dy, 0)); }
+}
+@keyframes step-spin {
+  to { transform: rotate(1turn); }
+}
+@keyframes step-fall {
+  from { opacity: 1; }
+  80% { opacity: 1; }
+  to { opacity: 0; transform: translateY(var(--dy, 0)); }
+}
+@keyframes step-blink {
+  50% { opacity: 0.15; }
+}
+@keyframes step-cut {
+  from { transform: scaleY(0); }
+  85%, to { transform: scaleY(1); }
+}
+@keyframes step-wear {
+  85%, to { transform: scaleY(0.1); }
+}
+@keyframes step-wire {
+  to { stroke-dashoffset: var(--dash, -12); }
+}
+/* 막이 --w 두께까지 자란다. */
+@keyframes step-grow {
+  from { stroke-width: 0; }
+  85%, to { stroke-width: var(--w); }
+}
+@keyframes step-sink {
+  85%, to { transform: translateY(var(--dy, 0)); }
+}
+/* 네 구간 중 한 구간에만 보인다. */
+@keyframes step-phase {
+  0%, 24% { opacity: 1; }
+  25%, 99% { opacity: 0.12; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .step-animation[data-running="true"] {
+    .anim-shift { animation: step-shift var(--time, 2s) ease-in-out infinite alternate; }
+    .anim-loop { animation: step-shift var(--time, 2s) linear infinite; }
+    .anim-spin { animation: step-spin var(--time, 4s) linear infinite; transform-origin: var(--origin); }
+    .anim-fall { animation: step-fall 1.2s linear var(--delay, 0s) infinite; }
+    .anim-blink { animation: step-blink var(--time, 1.4s) ease-in-out var(--delay, 0s) infinite; }
+    .anim-cut { animation: step-cut 5s linear infinite; transform-origin: var(--origin, 0 16px); }
+    .anim-wear { animation: step-wear 5s linear infinite; transform-origin: var(--origin); }
+    .anim-grow { animation: step-grow var(--time, 6s) var(--ease, linear) infinite; }
+    .anim-sink { animation: step-sink 5s linear infinite; }
+    .anim-phase { animation: step-phase var(--time, 4s) linear var(--delay, 0s) infinite; }
+    .anim-wire { animation: step-wire var(--time, 0.5s) linear infinite; }
+    /* 1초마다 바뀌는 값을 부드럽게 따라간다. */
+    .scene-follow { transition: transform 1s linear, fill 1s linear, stroke-dasharray 1s linear; }
+  }
 }

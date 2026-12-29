@@ -19,6 +19,8 @@ const TOOL_STATES: Record<
   run: { label: "가동", icon: "✓", className: "bg-good text-white" },
 };
 
+export const stateLabel = (state: ToolState) => TOOL_STATES[state].label;
+
 export function FilterGroup({
   label,
   children,
@@ -56,7 +58,7 @@ export function FilterLink({
       }}
       scroll={false}
       aria-current={active ? "true" : undefined}
-      className={`rounded-md px-3 py-1.5 text-sm ${
+      className={`rounded-md px-2.5 py-1.5 text-sm ${
         active ? "bg-ink font-medium text-page" : "hover:bg-grid"
       }`}
     >
@@ -82,6 +84,7 @@ export function Stat({
   digits = 1,
   lowerIsBetter = false,
   note,
+  compact = false,
   children,
 }: {
   label: string;
@@ -91,6 +94,8 @@ export function Stat({
   digits?: number;
   lowerIsBetter?: boolean;
   note?: string;
+  /** 공정별 핵심 항목이 주인공인 화면에서 쓰는 낮은 카드 */
+  compact?: boolean;
   /** 카드 아래의 보조 그림 */
   children?: React.ReactNode;
 }) {
@@ -99,9 +104,15 @@ export function Stat({
   const tone =
     rounded === 0 ? "text-muted" : improved ? "text-good-ink" : "text-bad-ink";
   return (
-    <div className="flex min-h-[8.5rem] min-w-0 flex-col justify-between gap-1 rounded-lg border border-line bg-surface px-4 py-3 [@media(max-height:760px)]:min-h-0 [@media(max-height:760px)]:py-2">
-      <div className="text-base font-medium text-muted">{label}</div>
-      <div className="text-[2.75rem] leading-none font-semibold tracking-tight 2xl:text-6xl [@media(max-height:760px)]:text-4xl">
+    <div className={`flex min-w-0 flex-col justify-between gap-1 rounded-lg border border-line bg-surface px-4 ${
+        compact
+          ? "py-2"
+          : "min-h-[8.5rem] py-3 [@media(max-height:760px)]:min-h-0 [@media(max-height:760px)]:py-2"
+      }`}>
+      <div className={`font-medium text-muted ${compact ? "text-sm" : "text-base"}`}>{label}</div>
+      <div className={`leading-none font-semibold tracking-tight ${
+          compact ? "text-3xl" : "text-[2.75rem] 2xl:text-6xl [@media(max-height:760px)]:text-4xl"
+        }`}>
         {value}
       </div>
       {children}
@@ -141,7 +152,8 @@ export function Gauge({ value, target }: { value: number; target: number }) {
   );
 }
 
-const BAND: Record<ToolState, string> = {
+/** 막대와 띠에 쓰는 장비 상태 색 */
+export const STATE_COLORS: Record<ToolState, string> = {
   run: "bg-good",
   idle: "bg-axis",
   pm: "bg-warning",
@@ -150,14 +162,14 @@ const BAND: Record<ToolState, string> = {
 
 /** 지금 장비가 어떤 상태인지 대수 비율로 보여준다. */
 export function StateBand({ tools }: { tools: Pick<Tool, "state">[] }) {
-  const counts = (Object.keys(BAND) as ToolState[])
+  const counts = (Object.keys(STATE_COLORS) as ToolState[])
     .map((state) => ({ state, n: tools.filter((t) => t.state === state).length }))
     .filter(({ n }) => n > 0);
   return (
     <div>
       <div className="flex h-2.5 gap-0.5 overflow-hidden rounded-full">
         {counts.map(({ state, n }) => (
-          <span key={state} className={BAND[state]} style={{ flexGrow: n }} />
+          <span key={state} className={STATE_COLORS[state]} style={{ flexGrow: n }} />
         ))}
       </div>
       <div className="mt-1 text-xs text-muted">
@@ -237,11 +249,11 @@ export function AlarmList({
 
 export function StateBadge({
   state,
-  compact = false,
+  compact,
 }: {
   state: ToolState;
-  /** 좁은 화면에서는 아이콘만 보인다. */
-  compact?: boolean;
+  /** 아이콘만 보일 때: 좁은 화면에서만 또는 항상 */
+  compact?: "narrow" | "always";
 }) {
   const { label, icon, className } = TOOL_STATES[state];
   return (
@@ -252,7 +264,7 @@ export function StateBadge({
       >
         {icon}
       </span>
-      <span className={compact ? "max-[1439px]:sr-only" : ""}>{label}</span>
+      <span className={compact === "always" ? "sr-only" : compact ? "max-[1439px]:sr-only" : ""}>{label}</span>
     </span>
   );
 }
@@ -278,11 +290,11 @@ const LEVELS: Record<Level, { label: string; icon: string; className: string }> 
   abnormal: { label: "이상", icon: "✕", className: "bg-critical text-white" },
 };
 
-export function LevelBadge({ level }: { level: Level }) {
+export function LevelBadge({ level, small = false }: { level: Level; small?: boolean }) {
   const { label, icon, className } = LEVELS[level];
   return (
     <span
-      className={`shrink-0 rounded px-1.5 py-0.5 text-xs font-medium ${className}`}
+      className={`shrink-0 rounded font-medium ${small ? "px-1 text-[10px]" : "px-1.5 py-0.5 text-xs"} ${className}`}
     >
       {icon} {label}
     </span>
@@ -306,7 +318,7 @@ export function LineTiles({
     return <p className="text-sm text-muted">등록된 라인이 없습니다.</p>;
   }
   return (
-    <ul className="grid h-full auto-rows-fr grid-cols-2 gap-1.5">
+    <ul className="grid h-full auto-rows-fr grid-cols-2 gap-1.5 sm:grid-cols-4">
       {lines.map((line) => {
         const issue = [line.lowYield && "수율 미달", line.hot && "온도 높음"]
           .filter(Boolean)
@@ -346,19 +358,26 @@ export function LineTiles({
 /** 좁은 칸에 넣는 장비 목록. %는 가동률이다. */
 export function ToolTiles({
   tools,
+  dense = false,
 }: {
+  /** 장비가 많을 때 네 칸으로 놓고 상태는 아이콘으로만 표시한다. */
+  dense?: boolean;
   tools: (Pick<Tool, "id" | "processName" | "state" | "uptime"> & { level?: Level })[];
 }) {
   return (
-    <ul className="grid min-h-full auto-rows-[minmax(min-content,1fr)] grid-cols-2 gap-1.5 sm:grid-cols-3">
+    <ul
+      className={`grid min-h-full auto-rows-[minmax(min-content,1fr)] grid-cols-2 ${
+        dense ? "gap-1 sm:grid-cols-3 xl:grid-cols-4" : tools.length <= 4 ? "gap-1.5" : "gap-1.5 sm:grid-cols-3"
+      }`}
+    >
       {tools.map((tool) => (
         <li
           key={tool.id}
-          className="flex min-w-0 flex-col justify-center rounded-md border border-line px-1.5 py-1"
+          className={`flex min-w-0 flex-col justify-center rounded-md border border-line px-1.5 ${dense ? "py-0.5 leading-tight" : "py-1"}`}
         >
           <div className="flex items-center justify-between gap-1 whitespace-nowrap">
             <span className="text-sm font-medium">{tool.id}</span>
-            <StateBadge state={tool.state} compact />
+            <StateBadge state={tool.state} compact={dense ? "always" : "narrow"} />
           </div>
           <div className="flex justify-between gap-1 text-[11px] whitespace-nowrap text-muted">
             <span className="truncate" title={tool.processName}>

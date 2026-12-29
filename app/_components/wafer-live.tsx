@@ -17,10 +17,14 @@ import {
   TICK_MS,
   type LiveTool,
 } from "../_lib/detail/live";
-import { levelOf, WAFER_STEPS, type Level } from "../_lib/detail/metrics";
+import { WAFER_STEPS, type Level, type WaferStepId } from "../_lib/detail/metrics";
 import { BarCompare, FLAG_LEGEND, MetricGrid } from "./detail-ui";
 import { Donut, NEUTRAL_COLOR, SERIES_COLORS } from "./donut";
+import { KeyMetrics } from "./key-metrics";
 import { Panel, TabButtons } from "./panel";
+import { StepAnimation } from "./step-animation";
+import { StepScene } from "./step-scene";
+import { ToolStatus } from "./tool-status";
 import {
   AlarmList,
   AlarmSplit,
@@ -77,9 +81,14 @@ export function WaferLive(props: WaferLiveProps) {
   const tools = allTools.map((tool) => {
     const now = liveById.get(tool.id);
     if (!now) return { ...tool, now };
+    // 화면을 연 뒤 상태가 바뀌었으면 DB에 있던 지속 시간은 맞지 않는다.
+    const unchanged =
+      now.state === tool.state &&
+      Math.abs(now.runHours - (tool.state === "run" ? now.hours : 0)) < 1e-6;
     return {
       ...tool,
       now,
+      stateHours: unchanged ? tool.stateHours : null,
       state: now.state,
       level: now.level,
       uptime:
@@ -136,126 +145,165 @@ export function WaferLive(props: WaferLiveProps) {
     ...props.recentLots.map((record) => ({ ...record, lot: "" })),
   ].filter((lot) => props.toolIds.includes(lot.tool));
 
+  // 단계 대표 항목은 가동 중인 장비의 목업 값으로 보여준다.
+  const running = filtered.find((tool) => tool.now?.state === "run")?.now;
+  const runningMetric = running && mainMetric(running.step);
+  const liveValue =
+    running && runningMetric ? { [runningMetric.id]: running.value } : undefined;
+  const sceneStep = WAFER_STEPS.find(({ id }) => id === bars[0]?.id)?.id;
+  // 세부 단계에서는 장비를 골라도 그 단계의 장비를 모두 보여주고 고른 장비를 강조한다.
+  const stepTools = tools.filter((tool) => tool.step === sceneStep);
+  // 좌우 카드가 같은 행을 쓰게 해 위아래 선을 맞춘다.
   return (
-    <div className="grid flex-1 gap-3 xl:min-h-[36rem] xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-      <div className="flex min-w-0 flex-col gap-3">
-        <section aria-label="핵심 지표" className="grid gap-3 sm:grid-cols-3">
-          <Stat
-            label={single ? "단계 수율" : "누적 수율"}
-            value={hasWafers ? percent(totalYield, 2) : "–"}
-            delta={previous && hasWafers ? (totalYield - previous.yield) * 100 : null}
-            deltaUnit="%p"
-            note={`목표 ${percent(props.yieldTarget, 0)}`}
-          >
-            {hasWafers && <Gauge value={totalYield} target={props.yieldTarget} />}
-          </Stat>
-          <Stat
-            label="장비 가동률"
-            value={percent(uptime, 1)}
-            delta={previous && (uptime - previous.uptime) * 100}
-            deltaUnit="%p"
-          >
-            <StateBand tools={filtered} />
-          </Stat>
-          <Stat label="미확인 알람" value={count(openAlarms)} note="최근 24시간 기준">
-            <AlarmSplit alarms={alarms} />
-          </Stat>
-        </section>
+    <div className="grid flex-1 gap-3 xl:min-h-[34rem] xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] xl:grid-rows-[minmax(9.5rem,auto)_minmax(0,11fr)_minmax(0,9fr)] [@media(max-height:760px)]:xl:grid-rows-[minmax(7.5rem,auto)_minmax(0,11fr)_minmax(0,9fr)]">
+      <section aria-label="핵심 지표" className="grid gap-3 sm:grid-cols-3">
+        <Stat
+          label={single ? "단계 수율" : "누적 수율"}
+          value={hasWafers ? percent(totalYield, 2) : "–"}
+          delta={previous && hasWafers ? (totalYield - previous.yield) * 100 : null}
+          deltaUnit="%p"
+          note={`목표 ${percent(props.yieldTarget, 0)}`}
+        >
+          {hasWafers && <Gauge value={totalYield} target={props.yieldTarget} />}
+        </Stat>
+        <Stat
+          label="장비 가동률"
+          value={percent(uptime, 1)}
+          delta={previous && (uptime - previous.uptime) * 100}
+          deltaUnit="%p"
+        >
+          <StateBand tools={filtered} />
+        </Stat>
+        <Stat label="미확인 알람" value={count(openAlarms)} note="최근 24시간 기준">
+          <AlarmSplit alarms={alarms} />
+        </Stat>
+      </section>
 
-        <Panel title="공정 흐름" aside={live && <LiveClock now={state.now} />}>
-          <ol className="grid h-full auto-rows-fr gap-2 sm:grid-cols-2 lg:grid-cols-3">
+      <Panel title="실시간 알람" aside={<Muted>미확인 항목 먼저</Muted>} scroll>
+        <AlarmList
+          alarms={alarms}
+          onAcknowledge={acknowledgeLive}
+          className="max-h-80 xl:max-h-none xl:overflow-visible"
+        />
+      </Panel>
+
+      {step === null && !single ? (
+        <Panel title="공정 흐름" aside={live && <LiveClock now={state.now} />} scroll>
+          <ol className="grid min-h-full auto-rows-[minmax(min-content,1fr)] gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {WAFER_STEPS.map(({ id, name }, i) => (
               <li key={id}>
                 <StepCard
+                  step={id}
                   href={{ pathname: "/wafer", query: { period: props.period, step: id } }}
                   title={`${i + 1}. ${name}`}
-                  active={id === step}
                   tools={tools.filter((tool) => tool.step === id)}
                 />
               </li>
             ))}
           </ol>
         </Panel>
-
+      ) : (
         <Panel
-          title={single ? `${bars[0].name} 생산·품질` : "생산·품질 데이터"}
-          className="xl:min-h-[11rem] xl:flex-1"
-          aside={tab === PRODUCTION ? <Muted>{props.periodLabel}</Muted> : FLAG_LEGEND}
+          title={`${bars[0]?.name ?? "단계"} 작업 모습과 핵심 항목`}
+          note="마지막 측정값"
+          aside={live && <LiveClock now={state.now} />}
           scroll
-          toolbar={
-            <TabButtons
-              tabs={[PRODUCTION, ...groups]}
-              selected={tab}
-              onSelect={setSelectedTab}
-            />
-          }
         >
-          {tab !== PRODUCTION ? (
-            <MetricGrid
-              series={series.filter((s) => s.group === tab)}
-              columnsClass="md:grid-cols-2"
-              heightClass="h-28"
-            />
-          ) : single ? (
-            <SingleStep
-              bar={bars[0]}
-              tools={filtered}
-              toolBars={props.toolBars}
-              periodHours={periodHours}
-              series={series}
-            />
-          ) : (
-            <BarCompare rows={bars} compact />
-          )}
-        </Panel>
-      </div>
-
-      <div className="flex min-w-0 flex-col gap-3">
-        <Panel
-          title="실시간 알람"
-          aside={<Muted>미확인 항목 먼저</Muted>}
-          scroll
-          className="xl:min-h-[9rem] xl:flex-[6]"
-        >
-          <AlarmList
-            alarms={alarms}
-            onAcknowledge={acknowledgeLive}
-            className="max-h-80 xl:max-h-none xl:overflow-visible"
-          />
-        </Panel>
-
-        <Panel title="최근 완료 Lot" scroll className="xl:min-h-[8rem] xl:flex-[5]">
-          {lots.length === 0 ? (
-            <p className="text-sm text-muted">완료된 Lot이 없습니다.</p>
-          ) : (
-            <ul className="max-h-72 divide-y divide-grid overflow-y-auto xl:max-h-none xl:overflow-visible">
-              {lots.map((lot) => (
-                <li key={lot.id} className="flex items-center gap-2 py-1.5 text-xs">
-                  <span className="w-20 shrink-0 text-muted tabular-nums">{lot.time}</span>
-                  <span className="shrink-0 font-medium">{lot.tool}</span>
-                  <span className="min-w-0 flex-1 truncate text-muted">
-                    {lot.step}
-                    {lot.lot && ` · ${lot.lot}`}
-                  </span>
-                  <LevelBadge level={lot.level} />
-                </li>
-              ))}
-            </ul>
-          )}
-        </Panel>
-
-        <Panel
-          title="전체 장비 상태"
-          note="%는 가동률"
-          toolbar={
-            <div className="mb-2">
-              <ToolSummary tools={tools} />
+          <div className="grid min-h-full gap-4 md:grid-cols-[minmax(0,11fr)_minmax(0,9fr)] xl:h-full">
+            {sceneStep && (
+              <StepScene
+                step={sceneStep}
+                values={{
+                  ...Object.fromEntries(series.map((s) => [s.metric.id, s.points.at(-1)?.value])),
+                  ...liveValue,
+                }}
+                running={filtered.some((tool) => tool.state === "run")}
+                job={running && { tool: running.id, lot: running.lot, progress: running.progress }}
+              />
+            )}
+            <div className="flex min-w-0 flex-col *:flex-1">
+              <KeyMetrics series={series} live={liveValue} column />
             </div>
-          }
-        >
-          <ToolTiles tools={tools} />
+          </div>
         </Panel>
-      </div>
+      )}
+
+      <Panel
+        title={single ? `${bars[0].name} 장비 상태` : "전체 장비 상태"}
+        note={single ? undefined : "%는 가동률"}
+        scroll
+        toolbar={
+          <div className="mb-2">
+            <ToolSummary tools={single ? stepTools : tools} />
+          </div>
+        }
+      >
+        {single ? (
+          <ToolStatus
+            selected={props.toolIds.length < stepTools.length ? props.toolIds[0] : null}
+            tools={stepTools.map(({ now, ...tool }) => ({
+              ...tool,
+              job: now?.state === "run" ? now : undefined,
+            }))}
+            production={props.toolBars.map((bar) => {
+              const now = liveById.get(bar.id);
+              return {
+                ...bar,
+                wafers: bar.wafers + (now?.wafers ?? 0),
+                scrap: bar.scrap + (now?.scrap ?? 0),
+              };
+            })}
+          />
+        ) : (
+          <ToolTiles tools={tools} />
+        )}
+      </Panel>
+
+      <Panel
+        title={single ? `${bars[0].name} 생산·품질` : "생산·품질 데이터"}
+        aside={tab === PRODUCTION ? <Muted>{props.periodLabel}</Muted> : FLAG_LEGEND}
+        scroll
+        toolbar={
+          <TabButtons tabs={[PRODUCTION, ...groups]} selected={tab} onSelect={setSelectedTab} />
+        }
+      >
+        {tab !== PRODUCTION ? (
+          <MetricGrid
+            series={series.filter((s) => s.group === tab)}
+            columnsClass="md:grid-cols-2"
+            heightClass="h-28"
+          />
+        ) : single ? (
+          <SingleStep
+            bar={bars[0]}
+            tools={filtered}
+            toolBars={props.toolBars}
+            periodHours={periodHours}
+          />
+        ) : (
+          <BarCompare rows={bars} compact />
+        )}
+      </Panel>
+
+      <Panel title="최근 완료 Lot" scroll>
+        {lots.length === 0 ? (
+          <p className="text-sm text-muted">완료된 Lot이 없습니다.</p>
+        ) : (
+          <ul className="max-h-72 divide-y divide-grid overflow-y-auto xl:max-h-none xl:overflow-visible">
+            {lots.map((lot) => (
+              <li key={lot.id} className="flex items-center gap-2 py-1.5 text-xs">
+                <span className="w-20 shrink-0 text-muted tabular-nums">{lot.time}</span>
+                <span className="shrink-0 font-medium">{lot.tool}</span>
+                <span className="min-w-0 flex-1 truncate text-muted">
+                  {lot.step}
+                  {lot.lot && ` · ${lot.lot}`}
+                </span>
+                <LevelBadge level={lot.level} />
+              </li>
+            ))}
+          </ul>
+        )}
+      </Panel>
     </div>
   );
 }
@@ -266,24 +314,21 @@ function SingleStep({
   tools,
   toolBars,
   periodHours,
-  series,
 }: {
   bar: BarRow;
   tools: (DetailTool & { now?: LiveTool })[];
   toolBars: BarRow[];
   periodHours: number;
-  series: MetricSeries[];
 }) {
   const uptime =
     tools.length === 0 ? 0 : tools.reduce((sum, t) => sum + t.uptime, 0) / tools.length;
   const hours = periodHours * tools.length;
   const sheets = (value: number) => `${count(value)}매`;
   // 카드 높이에 맞춰 커지게 해서 큰 화면에 빈 곳이 남지 않게 한다.
-  const size = "size-[clamp(7rem,calc((100dvh-41rem)*0.8),17rem)]";
-  const [only] = tools;
+  const size = "size-[clamp(6.5rem,calc((100dvh-41rem)*0.5),17rem)]";
 
   return (
-    <div className="grid h-full items-center gap-4 md:grid-cols-3">
+    <div className={`grid h-full items-center gap-4 ${tools.length > 1 ? "md:grid-cols-3" : "md:grid-cols-2"}`}>
       <Donut
         sizeClass={size}
         title="양품률"
@@ -323,43 +368,6 @@ function SingleStep({
           { label: "비가동", value: (1 - uptime) * hours, color: NEUTRAL_COLOR },
         ]}
       />
-      {tools.length === 1 && (
-        <LatestValues series={series} live={only.now?.state === "run" ? only.now.value : null} />
-      )}
-    </div>
-  );
-}
-
-/** 최신 측정값이 관리한계 안 어디에 있는지 보여준다. live는 대표 항목의 목업 값이다. */
-function LatestValues({ series, live }: { series: MetricSeries[]; live: number | null }) {
-  return (
-    <div className="min-w-0">
-      <h3 className="mb-2 text-sm font-medium">최신 측정값 (±3σ)</h3>
-      <ul className="flex flex-col gap-2">
-        {series.map(({ key, metric, points }, i) => {
-          const value = i === 0 && live !== null ? live : points.at(-1)?.value;
-          if (value === undefined) return null;
-          const z = (value - metric.center) / (3 * metric.sigma);
-          return (
-            <li key={key} className="text-xs">
-              <div className="flex justify-between gap-2">
-                <span className="truncate text-muted">{metric.name}</span>
-                <span className="whitespace-nowrap tabular-nums">
-                  {value.toFixed(metric.digits)} {metric.unit}{" "}
-                  <LevelBadge level={levelOf(metric, value)} />
-                </span>
-              </div>
-              <div className="relative mt-1 h-1.5 rounded-full bg-grid">
-                <span className="absolute inset-y-0 left-1/2 w-px bg-muted" />
-                <span
-                  className="absolute -top-0.5 size-2.5 -translate-x-1/2 rounded-full bg-accent ring-2 ring-surface"
-                  style={{ left: `${Math.min(100, Math.max(0, 50 + z * 50))}%` }}
-                />
-              </div>
-            </li>
-          );
-        })}
-      </ul>
     </div>
   );
 }
@@ -385,14 +393,14 @@ function worst(levels: Level[]): Level {
 }
 
 function StepCard({
+  step,
   href,
   title,
-  active,
   tools,
 }: {
+  step: WaferStepId;
   href: React.ComponentProps<typeof Link>["href"];
   title: string;
-  active: boolean;
   tools: (DetailTool & { now?: LiveTool })[];
 }) {
   const source = tools.find((tool) => tool.now?.state === "run")?.now;
@@ -401,41 +409,43 @@ function StepCard({
     <Link
       href={href}
       scroll={false}
-      className={`flex h-full flex-col justify-between gap-1 rounded-md border px-2.5 py-1.5 hover:bg-page ${
-        active ? "border-ink" : "border-line"
-      }`}
+      className="flex h-full flex-col gap-1 rounded-md border border-line px-2.5 py-1.5 hover:bg-page"
     >
       <span className="flex items-center justify-between gap-2">
         <span className="text-sm font-medium whitespace-nowrap">{title}</span>
         <LevelBadge level={worst(tools.map((tool) => tool.level))} />
       </span>
-      {tools.map(({ id, state, now }) => (
-        <span key={id} className="block">
-          <span className="flex items-center justify-between gap-2 text-xs whitespace-nowrap">
-            <span className="truncate">
-              {id}
-              {now?.state === "run" && (
-                <span className="text-muted"> · Lot {now.lot}</span>
+      <span className="flex min-h-0 flex-1 items-center gap-2.5">
+        <StepAnimation
+          step={step}
+          running={tools.some((tool) => tool.state === "run")}
+          className="w-[33%] max-w-40 shrink-0"
+        />
+        <span className="flex min-w-0 flex-1 flex-col justify-center gap-1.5">
+          {tools.map(({ id, state, now }) => (
+            <span key={id} className="block">
+              <span className="flex items-center justify-between gap-2 text-xs whitespace-nowrap">
+                <span className="truncate">{id}</span>
+                {now?.state === "run" ? (
+                  <span className="tabular-nums">{Math.floor(now.progress)}%</span>
+                ) : (
+                  <StateBadge state={state} />
+                )}
+              </span>
+              {now && (
+                <span className="mt-0.5 block h-1.5 overflow-hidden rounded-full bg-grid">
+                  <span
+                    // Lot이 바뀌면 막대가 뒤로 움직이지 않고 처음부터 시작한다.
+                    key={now.lot}
+                    className="block h-full rounded-full bg-accent motion-safe:transition-[width] motion-safe:duration-1000 motion-safe:ease-linear"
+                    style={{ width: `${now.progress}%` }}
+                  />
+                </span>
               )}
             </span>
-            {now?.state === "run" ? (
-              <span className="tabular-nums">{Math.floor(now.progress)}%</span>
-            ) : (
-              <StateBadge state={state} />
-            )}
-          </span>
-          {now && (
-            <span className="mt-0.5 block h-1.5 overflow-hidden rounded-full bg-grid">
-              <span
-                // Lot이 바뀌면 막대가 뒤로 움직이지 않고 처음부터 시작한다.
-                key={now.lot}
-                className="block h-full rounded-full bg-accent motion-safe:transition-[width] motion-safe:duration-1000 motion-safe:ease-linear"
-                style={{ width: `${now.progress}%` }}
-              />
-            </span>
-          )}
+          ))}
         </span>
-      ))}
+      </span>
       {source && metric && (
         <span className="flex justify-between gap-2 text-xs whitespace-nowrap">
           <span className="truncate text-muted">{metric.name}</span>

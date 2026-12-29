@@ -1,5 +1,8 @@
+import { cacheLife, cacheTag } from "next/cache";
 import {
   chooseSource,
+  DASHBOARD_CACHE_LIFE,
+  DASHBOARD_CACHE_TAG,
   downAlarm,
   finishAlarms,
   formatTime,
@@ -117,6 +120,9 @@ export async function getDashboard(
   periodId: PeriodId,
   processId: ProcessId | null,
 ) {
+  "use cache";
+  cacheLife(DASHBOARD_CACHE_LIFE);
+  cacheTag(DASHBOARD_CACHE_TAG);
   const source = getSource();
   const [to, simulated, lines] = await Promise.all([
     source.latestHour(),

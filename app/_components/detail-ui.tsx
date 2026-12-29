@@ -102,7 +102,7 @@ function Bars({
             key={row.id}
             tabIndex={0}
             aria-label={`${row.name}, 생산량 ${count(row.output)}매, 불량률 ${percent(row.defectRate, 2)}`}
-            className={`group relative grid grid-cols-[5.5rem_1fr] items-center gap-3 text-sm ${compact ? "py-0.5" : "py-1.5"}`}
+            className={`group relative grid grid-cols-[5.5rem_1fr] items-center gap-3 text-sm ${compact ? "leading-tight" : "py-1.5"}`}
           >
             <span>{row.name}</span>
             <span className="flex items-center gap-2 pr-14">

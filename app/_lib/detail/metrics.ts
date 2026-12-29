@@ -1,11 +1,13 @@
-// 웨이퍼 제조·산화·포토·식각 상세 화면의 기준 정보.
+// 웨이퍼 제조·산화·포토·식각·증착·이온주입·금속 배선 상세 화면의 기준 정보.
 // 중심값과 σ는 실제 관리 기준이 정해지기 전까지 쓰는 임의 기본값이다. 여기서만 수정한다.
 
 import { predictThickness, type Method } from "./deal-grove.ts";
 
 export type { Method };
 export type PatternId = "photo" | "etch";
-export type DetailProcessId = "wafer" | "oxidation" | PatternId;
+/** 증착, 이온주입, 금속 배선 */
+export type FilmId = "cvd" | "implant" | "metal";
+export type DetailProcessId = "wafer" | "oxidation" | PatternId | FilmId;
 
 export type Metric = {
   id: string;
@@ -126,7 +128,7 @@ export const OXIDATION_METRICS: Record<Method, Metric[]> = {
   wet: oxidationMetrics("wet"),
 };
 
-export const DETAIL_YIELD_TARGETS = { wafer: 0.94, step: 0.99, oxidation: 0.99, pattern: 0.99 };
+export const DETAIL_YIELD_TARGETS = { wafer: 0.94, step: 0.99, oxidation: 0.99, pattern: 0.99, film: 0.99 };
 
 export const PHOTO_STAGES = [
   { id: "coat", name: "감광액 도포" },
@@ -142,6 +144,8 @@ export type PatternSpec = {
   /** 품질 데이터(결과)와 설비·공정 데이터(입력) */
   quality: Metric[];
   inputs: Metric[];
+  /** 전체 화면에서 크게 보여줄 핵심 항목. 세부 단계에서는 그 단계의 모든 항목을 보여준다. */
+  key: string[];
   /** 49점 분포로 측정하는 품질 항목 */
   map: { metric: string; name: string; unit: string };
   /** 웨이퍼에서 위치를 검사하는 결함 종류 */
@@ -172,6 +176,7 @@ export const PATTERNS: Record<PatternId, PatternSpec> = {
       { id: "peb_temp", name: "PEB 온도", unit: "°C", center: 110, sigma: 0.4, digits: 1, stage: "develop" },
       { id: "develop_time", name: "현상 시간", unit: "s", center: 60, sigma: 0.4, digits: 1, stage: "develop" },
     ],
+    key: ["cd", "overlay_x", "overlay_y", "dose", "focus", "pr_thickness"],
     map: { metric: "cd", name: "CD 선폭", unit: "nm" },
     defectKinds: ["브리지", "단선", "파티클"],
   },
@@ -196,10 +201,231 @@ export const PATTERNS: Record<PatternId, PatternSpec> = {
       { id: "etch_time", name: "식각 시간", unit: "s", center: 64, sigma: 0.5, digits: 1 },
       { id: "epd_time", name: "EPD 검출 시간", unit: "s", center: 58, sigma: 0.8, digits: 1 },
     ],
+    key: ["etch_rate", "uniformity", "selectivity", "chamber_pressure", "rf_source", "rf_bias"],
     map: { metric: "etch_rate", name: "식각률", unit: "nm/min" },
     defectKinds: ["잔류물", "언더컷", "파티클"],
   },
 };
+
+export type FilmStep = {
+  /** 다른 공정의 단계 id와 겹치면 안 된다. */
+  id: string;
+  name: string;
+  /** 무엇을 하는 단계인지 한 줄 설명 */
+  summary: string;
+  /** 품질 데이터(결과)와 설비·공정 데이터(입력). uniformity와 defect_count는 반드시 넣는다. */
+  quality: Metric[];
+  inputs: Metric[];
+  /** 애니메이션 옆에 크게 보여줄 항목 */
+  key: string[];
+  /** 49점 분포로 측정하는 품질 항목 */
+  map: string;
+  /** 위치를 검사하는 결함 종류. 두 번째 종류는 한 줄로 이어져 나타난다. */
+  defectKinds: [string, string, string];
+  /** 쓴 만큼 닳아서 주기적으로 교체하거나 정비하는 것. hours는 시뮬레이션의 주기다. */
+  consumable: { name: string; action: string; hours: number };
+};
+export type FilmSpec = {
+  name: string;
+  path: "/deposition" | "/implant" | "/metal";
+  steps: FilmStep[];
+};
+
+/** 소모품 사용률(%)을 저장하는 측정 항목. 관리한계가 없다. */
+export const CONSUMABLE_METRIC = "consumable";
+/** 이 사용률부터 교체 임박으로 표시한다. */
+export const CONSUMABLE_WARNING = 90;
+
+/** 붕소 이온이 들어가는 평균 깊이와 퍼짐(nm). 에너지(keV)에 비례한다고 본 근사값이다. */
+export const implantDepth = (keV: number) => ({ depth: 3.3 * keV, spread: 1.25 * keV });
+
+// CVD 막 두께, 면저항, 연마율은 app/_lib/processes.ts의 SPC 기준과 같은 값이어야 한다.
+export const FILMS: Record<FilmId, FilmSpec> = {
+  cvd: {
+    name: "증착",
+    path: "/deposition",
+    steps: [
+      {
+        id: "pvd",
+        name: "PVD",
+        summary: "타깃을 때려 나온 금속 입자를 쌓음 · 빠르지만 홈 벽면이 얇음",
+        quality: [
+          { id: "thickness", name: "막 두께", unit: "Å", center: 5000, sigma: 30, digits: 0 },
+          { id: "uniformity", name: "두께 균일도", unit: "%", center: 1.5, sigma: 0.25, digits: 2, upperOnly: true },
+          { id: "step_coverage", name: "스텝 커버리지", unit: "%", center: 45, sigma: 2, digits: 1 },
+          { id: "dep_rate", name: "증착률", unit: "Å/min", center: 6000, sigma: 60, digits: 0 },
+          { id: "stress", name: "막 응력", unit: "MPa", center: 150, sigma: 8, digits: 0 },
+          { id: "defect_count", name: "파티클·결함 수", unit: "개", center: 8, sigma: 2.5, digits: 0, upperOnly: true },
+        ],
+        inputs: [
+          { id: "chamber_temp", name: "챔버 온도", unit: "°C", center: 200, sigma: 1.5, digits: 1 },
+          { id: "chamber_pressure", name: "챔버 압력", unit: "mTorr", center: 3, sigma: 0.05, digits: 2 },
+          { id: "gas_flow", name: "Ar 유량", unit: "sccm", center: 40, sigma: 0.5, digits: 1 },
+          { id: "rf_power", name: "RF 전력", unit: "W", center: 3000, sigma: 25, digits: 0 },
+          { id: "dep_time", name: "증착 시간", unit: "s", center: 50, sigma: 0.4, digits: 1 },
+        ],
+        key: ["thickness", "uniformity", "step_coverage"],
+        map: "thickness",
+        defectKinds: ["파티클", "스크래치", "박막 박리"],
+        consumable: { name: "타깃", action: "교체", hours: 720 },
+      },
+      {
+        id: "cvd",
+        name: "CVD",
+        summary: "가스를 화학 반응시켜 막을 만듦 · 막질과 단차 피복이 좋음",
+        quality: [
+          { id: "thickness", name: "막 두께", unit: "Å", center: 1500, sigma: 9, digits: 0 },
+          { id: "uniformity", name: "두께 균일도", unit: "%", center: 1.2, sigma: 0.2, digits: 2, upperOnly: true },
+          { id: "step_coverage", name: "스텝 커버리지", unit: "%", center: 80, sigma: 1.8, digits: 1 },
+          { id: "dep_rate", name: "증착률", unit: "Å/min", center: 3000, sigma: 27, digits: 0 },
+          { id: "stress", name: "막 응력", unit: "MPa", center: -120, sigma: 7, digits: 0 },
+          { id: "defect_count", name: "파티클·결함 수", unit: "개", center: 6, sigma: 2, digits: 0, upperOnly: true },
+        ],
+        inputs: [
+          { id: "chamber_temp", name: "챔버 온도", unit: "°C", center: 400, sigma: 1.5, digits: 1 },
+          { id: "chamber_pressure", name: "챔버 압력", unit: "Torr", center: 3, sigma: 0.04, digits: 2 },
+          { id: "gas_flow", name: "전구체(SiH₄) 유량", unit: "sccm", center: 300, sigma: 3, digits: 0 },
+          { id: "rf_power", name: "RF 전력", unit: "W", center: 500, sigma: 6, digits: 0 },
+          { id: "dep_time", name: "증착 시간", unit: "s", center: 30, sigma: 0.2, digits: 1 },
+        ],
+        key: ["thickness", "uniformity", "step_coverage"],
+        map: "thickness",
+        defectKinds: ["파티클", "스크래치", "핀홀"],
+        consumable: { name: "챔버 세정", action: "세정", hours: 60 },
+      },
+      {
+        id: "ald",
+        name: "ALD",
+        summary: "두 가스를 번갈아 넣어 한 층씩 쌓음 · 느리지만 가장 고름",
+        quality: [
+          { id: "thickness", name: "막 두께", unit: "Å", center: 200, sigma: 1.2, digits: 1 },
+          { id: "uniformity", name: "두께 균일도", unit: "%", center: 0.5, sigma: 0.08, digits: 2, upperOnly: true },
+          { id: "step_coverage", name: "스텝 커버리지", unit: "%", center: 98, sigma: 0.5, digits: 1 },
+          { id: "dep_rate", name: "사이클당 증착률", unit: "Å/cycle", center: 1, sigma: 0.008, digits: 3 },
+          { id: "stress", name: "막 응력", unit: "MPa", center: 300, sigma: 12, digits: 0 },
+          { id: "defect_count", name: "파티클·결함 수", unit: "개", center: 4, sigma: 1.5, digits: 0, upperOnly: true },
+        ],
+        inputs: [
+          { id: "cycles", name: "ALD 사이클 수", unit: "회", center: 200, sigma: 1, digits: 0 },
+          { id: "chamber_temp", name: "챔버 온도", unit: "°C", center: 300, sigma: 1.2, digits: 1 },
+          { id: "chamber_pressure", name: "챔버 압력", unit: "Torr", center: 1, sigma: 0.015, digits: 3 },
+          { id: "gas_flow", name: "전구체 유량", unit: "sccm", center: 100, sigma: 1, digits: 1 },
+          { id: "rf_power", name: "RF 전력", unit: "W", center: 200, sigma: 3, digits: 0 },
+          { id: "dep_time", name: "증착 시간", unit: "s", center: 600, sigma: 3, digits: 0 },
+        ],
+        key: ["thickness", "uniformity", "step_coverage", "cycles"],
+        map: "thickness",
+        defectKinds: ["파티클", "스크래치", "핀홀"],
+        consumable: { name: "챔버 세정", action: "세정", hours: 96 },
+      },
+    ],
+  },
+  implant: {
+    name: "이온주입",
+    path: "/implant",
+    steps: [
+      {
+        id: "implant",
+        name: "이온주입",
+        summary: "붕소(B⁺, p형) 이온을 가속해 실리콘에 넣고 열처리로 활성화",
+        quality: [
+          { id: "rs", name: "면저항(Rs)", unit: "Ω/sq", center: 85, sigma: 0.8, digits: 1 },
+          { id: "uniformity", name: "면저항 균일도", unit: "%", center: 0.8, sigma: 0.12, digits: 2, upperOnly: true },
+          { id: "depth", name: "주입 깊이(Rp)", unit: "nm", center: 99, sigma: 0.6, digits: 1 },
+          { id: "defect_count", name: "결함 수", unit: "개", center: 5, sigma: 1.6, digits: 0, upperOnly: true },
+        ],
+        inputs: [
+          { id: "dose", name: "도즈", unit: "×10¹⁵/cm²", center: 1, sigma: 0.008, digits: 3 },
+          { id: "energy", name: "에너지", unit: "keV", center: 30, sigma: 0.15, digits: 2 },
+          { id: "beam_current", name: "빔 전류", unit: "mA", center: 10, sigma: 0.1, digits: 2 },
+          { id: "tilt", name: "주입 각도(Tilt)", unit: "°", center: 7, sigma: 0.05, digits: 2 },
+          { id: "twist", name: "회전 각도(Twist)", unit: "°", center: 22, sigma: 0.1, digits: 1 },
+          { id: "vacuum", name: "진공도", unit: "×10⁻⁶ Torr", center: 1, sigma: 0.03, digits: 2 },
+          { id: "anneal_temp", name: "열처리 온도", unit: "°C", center: 1000, sigma: 1.5, digits: 1 },
+          { id: "anneal_time", name: "열처리 시간", unit: "s", center: 10, sigma: 0.1, digits: 1 },
+        ],
+        key: ["dose", "energy", "rs", "depth"],
+        map: "rs",
+        defectKinds: ["파티클", "스크래치", "결정 손상"],
+        consumable: { name: "이온 소스", action: "교체", hours: 336 },
+      },
+    ],
+  },
+  metal: {
+    name: "금속 배선",
+    path: "/metal",
+    steps: [
+      {
+        id: "barrier",
+        name: "배리어·씨앗층",
+        summary: "구리가 번지지 않게 막는 층과 도금의 바탕이 되는 씨앗층을 얇게 입힘",
+        quality: [
+          { id: "barrier_thickness", name: "배리어막 두께", unit: "Å", center: 100, sigma: 1, digits: 1 },
+          { id: "seed_thickness", name: "씨앗층 두께", unit: "Å", center: 800, sigma: 6, digits: 0 },
+          { id: "uniformity", name: "씨앗층 균일도", unit: "%", center: 1.5, sigma: 0.25, digits: 2, upperOnly: true },
+          { id: "step_coverage", name: "스텝 커버리지", unit: "%", center: 60, sigma: 1.8, digits: 1 },
+          { id: "defect_count", name: "파티클·결함 수", unit: "개", center: 6, sigma: 2, digits: 0, upperOnly: true },
+        ],
+        inputs: [
+          { id: "chamber_temp", name: "챔버 온도", unit: "°C", center: 100, sigma: 0.8, digits: 1 },
+          { id: "chamber_pressure", name: "챔버 압력", unit: "mTorr", center: 2, sigma: 0.04, digits: 2 },
+          { id: "rf_power", name: "RF 전력", unit: "W", center: 2000, sigma: 18, digits: 0 },
+          { id: "dep_time", name: "증착 시간", unit: "s", center: 40, sigma: 0.3, digits: 1 },
+        ],
+        key: ["barrier_thickness", "seed_thickness", "step_coverage"],
+        map: "seed_thickness",
+        defectKinds: ["파티클", "스크래치", "핀홀"],
+        consumable: { name: "타깃", action: "교체", hours: 600 },
+      },
+      {
+        id: "ecd",
+        name: "구리 도금",
+        summary: "도금액에 전류를 흘려 배선 홈을 바닥부터 구리로 채움 (ECD)",
+        quality: [
+          { id: "cu_thickness", name: "금속 두께", unit: "Å", center: 10000, sigma: 60, digits: 0 },
+          { id: "uniformity", name: "두께 균일도", unit: "%", center: 1.8, sigma: 0.3, digits: 2, upperOnly: true },
+          { id: "via_resistance", name: "비아 저항", unit: "Ω", center: 2, sigma: 0.04, digits: 2 },
+          { id: "defect_count", name: "Void·결함 수", unit: "개", center: 5, sigma: 1.6, digits: 0, upperOnly: true },
+        ],
+        inputs: [
+          { id: "plating_current", name: "도금 전류", unit: "A", center: 6, sigma: 0.06, digits: 2 },
+          { id: "plating_voltage", name: "도금 전압", unit: "V", center: 1.5, sigma: 0.02, digits: 2 },
+          { id: "bath_conc", name: "도금액 농도(Cu)", unit: "g/L", center: 40, sigma: 0.4, digits: 1 },
+          { id: "bath_temp", name: "도금액 온도", unit: "°C", center: 25, sigma: 0.2, digits: 1 },
+        ],
+        key: ["cu_thickness", "plating_current", "via_resistance"],
+        map: "cu_thickness",
+        defectKinds: ["Void", "스크래치", "표면 돌기"],
+        consumable: { name: "도금액", action: "교체", hours: 240 },
+      },
+      {
+        id: "cmp",
+        name: "CMP·검사",
+        summary: "홈 위에 남은 구리를 갈아 내고 배선만 남기고 저항과 불량을 검사",
+        quality: [
+          { id: "removal_rate", name: "연마율", unit: "Å/min", center: 2400, sigma: 30, digits: 0 },
+          { id: "line_thickness", name: "배선 두께", unit: "Å", center: 5000, sigma: 35, digits: 0 },
+          { id: "uniformity", name: "두께 균일도", unit: "%", center: 2, sigma: 0.3, digits: 2, upperOnly: true },
+          { id: "line_resistance", name: "배선 저항", unit: "mΩ/sq", center: 40, sigma: 0.5, digits: 1 },
+          { id: "dishing", name: "디싱 깊이", unit: "Å", center: 200, sigma: 20, digits: 0, upperOnly: true },
+          { id: "erosion", name: "에로전 깊이", unit: "Å", center: 120, sigma: 15, digits: 0, upperOnly: true },
+          { id: "defect_count", name: "Open·Short·Void 수", unit: "개", center: 5, sigma: 1.6, digits: 0, upperOnly: true },
+        ],
+        inputs: [
+          { id: "cmp_pressure", name: "CMP 압력", unit: "kPa", center: 14, sigma: 0.15, digits: 1 },
+          { id: "rotation", name: "회전 속도", unit: "rpm", center: 90, sigma: 0.8, digits: 1 },
+          { id: "slurry_flow", name: "슬러리 유량", unit: "mL/min", center: 200, sigma: 2, digits: 0 },
+          { id: "polish_time", name: "연마 시간", unit: "s", center: 125, sigma: 1, digits: 1 },
+        ],
+        key: ["line_thickness", "line_resistance", "dishing", "erosion"],
+        map: "line_thickness",
+        defectKinds: ["Void", "Short", "Open"],
+        consumable: { name: "연마 패드", action: "교체", hours: 60 },
+      },
+    ],
+  },
+};
+export const FILM_STEPS = Object.values(FILMS).flatMap((spec) => spec.steps);
 
 export type Level = "normal" | "caution" | "abnormal";
 

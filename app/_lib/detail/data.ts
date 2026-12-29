@@ -1,5 +1,8 @@
+import { cacheLife, cacheTag } from "next/cache";
 import {
   chooseSource,
+  DASHBOARD_CACHE_LIFE,
+  DASHBOARD_CACHE_TAG,
   downAlarm,
   finishAlarms,
   formatTime,
@@ -11,10 +14,14 @@ import {
   type SeriesPoint,
   type Tool,
 } from "../common.ts";
+import type { ToolState } from "../processes.ts";
 import { predictThickness } from "./deal-grove.ts";
 import {
+  CONSUMABLE_METRIC,
   cpkOf,
   DETAIL_YIELD_TARGETS,
+  FILM_STEPS,
+  FILMS,
   levelOf,
   METHODS,
   OXIDATION_METRICS,
@@ -25,6 +32,8 @@ import {
   WAFER_STEPS,
   ZONE_METRICS,
   type DetailProcessId,
+  type FilmId,
+  type FilmStep,
   type Level,
   type Method,
   type Metric,
@@ -52,7 +61,16 @@ export type MetricSeries = {
   /** 최근 24시간 공정능력지수. 품질 항목에만 있다. */
   cpk?: number | null;
 };
-export type DetailTool = Tool & { step: string; level: Level };
+export type DetailTool = Tool & {
+  step: string;
+  level: Level;
+  /** 지금 상태가 이어진 시간. 화면을 연 뒤 상태가 바뀌었으면 null */
+  stateHours: number | null;
+  /** 집계 기간의 상태 이력(오래된 순). 기록이 없는 구간은 state가 null */
+  history: { state: ToolState | null; hours: number }[];
+  historyFrom: string;
+  historyTo: string;
+};
 export type BarRow = {
   id: string;
   name: string;
@@ -67,6 +85,15 @@ export type LotRecord = {
   step: string;
   time: string;
   level: Level;
+};
+/** 처리 한 번의 노광 정렬 오차 */
+export type OverlayPoint = {
+  run: string;
+  tool: string;
+  time: string;
+  x: number;
+  y: number;
+  out: boolean;
 };
 const RECENT_LOTS = 60;
 
@@ -90,7 +117,15 @@ export function parseStage(value: unknown): PhotoStageId | null {
 export const parseText = (value: unknown): string | null =>
   typeof value === "string" && value !== "" ? value : null;
 
+/** 주소에 단계가 없거나 잘못되었으면 첫 단계 */
+export function parseFilmStep(id: FilmId, value: unknown): FilmStep {
+  const { steps } = FILMS[id];
+  return steps.find((step) => step.id === value) ?? steps[0];
+}
+
 function patternMetrics(id: string): Metric[] | undefined {
+  const film = FILM_STEPS.find((step) => step.id === id);
+  if (film) return [...film.quality, ...film.inputs];
   if (id !== "photo" && id !== "etch") return undefined;
   return [...PATTERNS[id].quality, ...PATTERNS[id].inputs];
 }
@@ -267,7 +302,7 @@ async function loadDetail(
     process !== "wafer"
       ? source.recentMaps({
           process,
-          step: process === "oxidation" ? OXIDATION_STEP : process,
+          step: selectedStep ?? process,
           tool: filters.tool,
           method,
           to,
@@ -283,7 +318,19 @@ async function loadDetail(
 
   const toDetailTool = (tool: (typeof allTools)[number]): DetailTool => {
     const last = tool.events.at(-1)!;
+    const history = tool.events
+      .map(({ state, startedAt }, i) => ({
+        state: state as ToolState | null,
+        hours: (tool.events[i + 1]?.startedAt ?? end) - Math.max(startedAt, from),
+      }))
+      .filter(({ hours }) => hours > 0);
+    const unknown = tool.events[0].startedAt - from;
+    if (unknown > 0) history.unshift({ state: null, hours: unknown });
     return {
+      stateHours: end - last.startedAt,
+      history,
+      historyFrom: formatTime(from),
+      historyTo: formatTime(end),
       id: tool.id,
       step: tool.process,
       processName: stepName(tool.process),
@@ -355,6 +402,9 @@ export async function getWaferDetail(
   filters: DetailFilters,
   stepId: WaferStepId | null,
 ) {
+  "use cache";
+  cacheLife(DASHBOARD_CACHE_LIFE);
+  cacheTag(DASHBOARD_CACHE_TAG);
   const detail = await loadDetail("wafer", filters, WAFER_STEPS, stepId, null);
   if (!detail) return null;
   const { raw, recentLots, currentRows, allTools, periodHours, usedSteps, labels, view } =
@@ -365,11 +415,11 @@ export async function getWaferDetail(
     yieldTarget:
       used.length === 1 ? DETAIL_YIELD_TARGETS.step : DETAIL_YIELD_TARGETS.wafer,
     periodHours,
-    // 공정 흐름과 전체 장비 상태는 필터와 관계없이 모든 장비를 보여준다.
+    // 공정 흐름, 장비 상태, 장비별 실적은 필터와 관계없이 모든 장비를 보여준다.
     allTools,
     recentLots,
     toolBars: allTools.map(({ id }) =>
-      barRow(id, id, currentRows.filter((row) => row.tool === id)),
+      barRow(id, id, raw.production.filter((row) => row.tool === id && row.bucket >= 0)),
     ),
     bars: used.map(({ id, name }) =>
       barRow(id, name, currentRows.filter((row) => row.step === id)),
@@ -423,6 +473,9 @@ export async function getOxidationDetail(
   filters: DetailFilters,
   methodId: Method | null,
 ) {
+  "use cache";
+  cacheLife(DASHBOARD_CACHE_LIFE);
+  cacheTag(DASHBOARD_CACHE_TAG);
   const detail = await loadDetail(
     "oxidation",
     filters,
@@ -486,12 +539,42 @@ export async function getOxidationDetail(
   };
 }
 
+/** 최근 24시간 처리의 Overlay X·Y를 처리별로 묶는다. */
+function overlayPoints(rows: DetailRaw["recent"], tool: string | null): OverlayPoint[] {
+  const metric = (id: string) => PATTERNS.photo.quality.find((m) => m.id === id)!;
+  const ys = new Map(
+    rows.filter((row) => row.metric === "overlay_y").map((row) => [row.run, row.value]),
+  );
+  return rows
+    .filter(
+      (row) =>
+        row.metric === "overlay_x" && ys.has(row.run) && (tool === null || row.tool === tool),
+    )
+    .sort((a, b) => b.at - a.at)
+    .map((row) => {
+      const y = ys.get(row.run)!;
+      return {
+        run: row.run,
+        tool: row.tool,
+        time: formatTime(row.at),
+        x: row.value,
+        y,
+        out:
+          levelOf(metric("overlay_x"), row.value) === "abnormal" ||
+          levelOf(metric("overlay_y"), y) === "abnormal",
+      };
+    });
+}
+
 /** 포토·식각 상세. 아직 실적 데이터가 없으면 null을 반환한다. */
 export async function getPatternDetail(
   id: PatternId,
   filters: DetailFilters,
   stage: PhotoStageId | null,
 ) {
+  "use cache";
+  cacheLife(DASHBOARD_CACHE_LIFE);
+  cacheTag(DASHBOARD_CACHE_TAG);
   const spec = PATTERNS[id];
   const detail = await loadDetail(
     id,
@@ -518,6 +601,13 @@ export async function getPatternDetail(
   // 불량 매수는 장비별로 저장하지 않으므로 장비 필터를 적용하지 않는다.
   const defects = await source.defects(id, from, to);
 
+  const quality = spec.quality.filter(inStage).map((metric): MetricSeries => ({
+    ...series(metric),
+    cpk: cpkOf(metric, recent(metric)),
+  }));
+  const inputs = spec.inputs.filter(inStage).map(series);
+  const all = [...quality, ...inputs];
+
   return {
     ...view,
     yieldTarget: DETAIL_YIELD_TARGETS.pattern,
@@ -525,14 +615,85 @@ export async function getPatternDetail(
       current: view.current.output / periodHours,
       previous: view.previous && view.previous.output / periodHours,
     },
-    quality: spec.quality.filter(inStage).map((metric): MetricSeries => ({
-      ...series(metric),
-      cpk: cpkOf(metric, recent(metric)),
-    })),
-    inputs: spec.inputs.filter(inStage).map(series),
+    quality,
+    inputs,
+    keySeries:
+      stage === null
+        ? spec.key.flatMap((key) => all.filter((s) => s.metric.id === key))
+        : all,
+    overlay: overlayPoints(raw.recent, filters.tool),
     pareto: defects
       .filter((defect) => defect.count > 0)
       .sort((a, b) => b.count - a.count),
+  };
+}
+
+export type Consumable = {
+  tool: string;
+  /** 사용률(%). 최근 24시간에 처리한 기록이 없으면 null */
+  used: number | null;
+  /** 최근 속도로 계속 쓸 때 100%가 되기까지 남은 시간. 계산할 수 없으면 null */
+  hoursLeft: number | null;
+};
+
+/** 최근 24시간의 사용률 증가 속도로 교체 시점을 추정한다. */
+function consumableOf(tool: string, rows: DetailRaw["recent"]): Consumable {
+  const own = rows
+    .filter((row) => row.tool === tool && row.metric === CONSUMABLE_METRIC)
+    .sort((a, b) => a.at - b.at);
+  const last = own.at(-1);
+  if (!last) return { tool, used: null, hoursLeft: null };
+  // 중간에 교체했으면 교체한 뒤의 기록만 쓴다.
+  const replaced = own.findLastIndex((row, i) => i > 0 && row.value < own[i - 1].value);
+  const first = own[Math.max(0, replaced)];
+  const rate = (last.value - first.value) / (last.at - first.at);
+  return { tool, used: last.value, hoursLeft: rate > 0 ? (100 - last.value) / rate : null };
+}
+
+const loadFilm = (id: FilmId, filters: DetailFilters, step: string | null) =>
+  loadDetail(id, filters, FILMS[id].steps, step, null);
+
+/** 증착·이온주입·금속 배선의 한 단계. 아직 실적 데이터가 없으면 null을 반환한다. */
+export async function getFilmDetail(id: FilmId, filters: DetailFilters, stepId: string) {
+  "use cache";
+  cacheLife(DASHBOARD_CACHE_LIFE);
+  cacheTag(DASHBOARD_CACHE_TAG);
+  const step = parseFilmStep(id, stepId);
+  const detail = await loadFilm(id, filters, step.id);
+  if (!detail) return null;
+  const { raw, labels, view, allTools, from, to, source } = detail;
+  const measured = raw.byBucket.filter((row) => row.step === step.id);
+  const recent = raw.recent.filter(
+    (row) => row.step === step.id && (filters.tool === null || row.tool === filters.tool),
+  );
+  const series = (metric: Metric): MetricSeries =>
+    toSeries(metric, metric.id, step.name, measured, labels);
+  const tools = allTools.filter((tool) => tool.step === step.id);
+  const defects = await source.defectKinds({
+    process: id,
+    step: step.id,
+    tool: filters.tool,
+    from,
+    to,
+  });
+  return {
+    ...view,
+    yieldTarget: DETAIL_YIELD_TARGETS.film,
+    // 장비를 골라도 같은 단계의 다른 장비를 함께 보여준다.
+    stepTools: tools,
+    toolBars: tools.map((tool) =>
+      barRow(tool.id, tool.id, raw.production.filter((row) => row.tool === tool.id && row.bucket >= 0)),
+    ),
+    consumables: tools.map((tool) => consumableOf(tool.id, raw.recent)),
+    quality: step.quality.map((metric): MetricSeries => ({
+      ...series(metric),
+      cpk: cpkOf(
+        metric,
+        recent.filter((row) => row.metric === metric.id).map((row) => row.value),
+      ),
+    })),
+    inputs: step.inputs.map(series),
+    defects: defects.sort((a, b) => b.count - a.count),
   };
 }
 
@@ -544,6 +705,9 @@ export async function acknowledgeActiveDetailAlarm(id: string): Promise<void> {
     getOxidationDetail(filters, null),
     getPatternDetail("photo", filters, null),
     getPatternDetail("etch", filters, null),
+    ...(Object.keys(FILMS) as FilmId[]).map((film) =>
+      loadFilm(film, filters, null).then((detail) => detail?.view),
+    ),
   ]);
   if (details.some((d) => d?.alarms.some((alarm) => alarm.id === id))) {
     await getSource().acknowledge(id);

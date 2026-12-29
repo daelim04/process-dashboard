@@ -2,8 +2,9 @@ import { refreshDashboard } from "../actions";
 import { isAuthEnabled } from "../_lib/session";
 import { logout } from "../login/actions";
 import { SubmitButton } from "./submit-button";
+import { ThemeToggle } from "./theme-toggle";
 
-/** 시뮬레이션 표시, 집계 시각, 새로고침, 로그아웃 */
+/** 시뮬레이션 표시, 집계 시각, 새로고침, 로그아웃, 화면 모드 */
 export function PageControls({
   simulated,
   dataTime,
@@ -12,7 +13,7 @@ export function PageControls({
   dataTime: string;
 }) {
   return (
-    <div className="ml-auto flex flex-wrap items-center gap-3">
+    <div className="ml-auto flex flex-wrap items-center gap-x-2.5 gap-y-2">
       {simulated && (
         <span className="rounded border border-line px-2 py-0.5 text-xs text-muted">
           시뮬레이션 데이터
@@ -27,6 +28,9 @@ export function PageControls({
           <SubmitButton>로그아웃</SubmitButton>
         </form>
       )}
+      <div className="ml-auto">
+        <ThemeToggle />
+      </div>
     </div>
   );
 }

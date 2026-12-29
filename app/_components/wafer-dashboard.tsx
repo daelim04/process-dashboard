@@ -37,7 +37,7 @@ export async function WaferDashboard({
       fill
     >
       <div className="flex min-w-0 flex-1 flex-col gap-3 xl:min-h-0">
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+        <div className="flex flex-wrap-reverse items-center gap-x-4 gap-y-2">
           <FilterGroup label="기간">
             {periodOptions.map(({ id, label }) => (
               <FilterLink

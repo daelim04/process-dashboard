@@ -43,7 +43,8 @@ export function createPrisma(databaseUrl: string): PrismaClient {
         connectionString: url.toString(),
         ssl: supabase ? { ca: SUPABASE_CA } : undefined,
         max: 6,
-        idleTimeoutMillis: 5_000,
+        // 다시 연결하는 데 0.6초쯤 걸리므로, 화면을 보는 동안 연결을 유지한다.
+        idleTimeoutMillis: 60_000,
         connectionTimeoutMillis: 10_000,
       },
       {

@@ -18,6 +18,7 @@ import {
   percent,
   Stat,
   StateBand,
+  ToolSummary,
   ToolTiles,
 } from "./ui";
 
@@ -44,7 +45,7 @@ export async function Dashboard({
   return (
     <PageShell title="반도체 공정 대시보드" menu={{ path: "/", period, process }} fill>
       <div className="flex flex-1 flex-col gap-3 xl:min-h-0">
-        <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+        <div className="flex flex-wrap-reverse items-center gap-x-4 gap-y-2">
           <FilterGroup label="기간">
             {periodOptions.map(({ id, label }) => (
               <FilterLink key={id} active={id === period} query={{ period: id, process }}>
@@ -98,12 +99,10 @@ export async function Dashboard({
           </Stat>
         </section>
 
-        <div className="grid flex-1 gap-3 xl:min-h-[30rem] xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-          <div className="flex min-w-0 flex-col gap-3">
+        <div className="grid flex-1 gap-3 xl:min-h-[30rem] xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] xl:grid-rows-[minmax(0,1fr)_auto_14.5rem] [@media(max-height:760px)]:xl:grid-rows-[minmax(0,1fr)_auto_13rem]">
             <TabbedPanel
               title={`${yieldName} · SPC`}
               note={data.periodLabel}
-              className="xl:min-h-[15rem] xl:flex-1"
               tabs={[
                 {
                   label: "수율 추이",
@@ -116,7 +115,7 @@ export async function Dashboard({
                       references={[
                         { label: "목표", value: Math.round(data.yieldTarget * 100) },
                       ]}
-                      heightClass="h-56 xl:h-[max(8rem,calc(100dvh-41rem))]"
+                      heightClass="h-56 xl:h-[max(4.5rem,calc(100dvh-44.5rem))]"
                     />
                   ),
                 },
@@ -150,7 +149,7 @@ export async function Dashboard({
                             ]}
                             flagLabel="관리한계 이탈"
                             heightClass={
-                              single ? "h-56 xl:h-[max(8rem,calc(100dvh-43rem))]" : "h-32"
+                              single ? "h-56 xl:h-[max(5rem,calc(100dvh-45rem))]" : "h-32"
                             }
                           />
                         </div>
@@ -160,7 +159,43 @@ export async function Dashboard({
                 },
               ]}
             />
-            <div className="grid gap-3 xl:h-[15.5rem] xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+            <Panel title="알람" note="미확인 먼저" scroll>
+              <AlarmList
+                alarms={data.alarms}
+                className="max-h-80 xl:max-h-none xl:overflow-visible"
+              />
+            </Panel>
+            <section
+              aria-label="라인 현황"
+              className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-line bg-surface px-4 py-2 sm:flex-nowrap"
+            >
+              <h2 className="shrink-0 font-semibold">
+                라인 현황
+                <span className="block text-xs font-normal text-muted">수율 · 온도</span>
+              </h2>
+              <div className="min-w-0 flex-1">
+                <LineTiles lines={data.lines} />
+              </div>
+            </section>
+            <Panel
+              title="전체 장비 상태"
+              note="%는 가동률"
+              scroll
+              className="xl:row-span-2"
+              toolbar={
+                <div className="mb-2">
+                  <ToolSummary tools={data.tools} />
+                </div>
+              }
+            >
+              <ToolTiles
+                dense={data.tools.length > 12}
+                tools={data.tools.toSorted(
+                  (a, b) => Number(a.state === "run") - Number(b.state === "run"),
+                )}
+              />
+            </Panel>
+            <div className="grid gap-3 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
               <Panel title="불량 유형" scroll>
                 <div className="flex h-full items-center justify-center">
                   <Donut
@@ -168,7 +203,7 @@ export async function Dashboard({
                     center={count(current.scrap)}
                     caption="불량 매수"
                     format={count}
-                    sizeClass="size-32 2xl:size-40"
+                    sizeClass="size-32 max-[1439px]:size-24 2xl:size-36"
                     segments={data.defects.map(({ name, count: value }, i) => ({
                       label: name,
                       value,
@@ -206,26 +241,6 @@ export async function Dashboard({
                 </div>
               </Panel>
             </div>
-          </div>
-
-          <div className="flex min-w-0 flex-col gap-3">
-            <Panel title="알람" note="미확인 먼저" scroll className="xl:min-h-[7.5rem] xl:flex-[1]">
-              <AlarmList
-                alarms={data.alarms}
-                className="max-h-80 xl:max-h-none xl:overflow-visible"
-              />
-            </Panel>
-            <Panel title="라인 현황" note="수율 · 온도">
-              <LineTiles lines={data.lines} />
-            </Panel>
-            <Panel title="장비 상태" note="%는 가동률 · 가동 중이 아닌 장비 먼저" scroll className="xl:flex-[3]">
-              <ToolTiles
-                tools={data.tools.toSorted(
-                  (a, b) => Number(a.state === "run") - Number(b.state === "run"),
-                )}
-              />
-            </Panel>
-          </div>
         </div>
       </div>
     </PageShell>

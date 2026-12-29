@@ -1,4 +1,4 @@
-// 웨이퍼 제조·산화·포토·식각 상세 화면의 시뮬레이션 데이터. (장비, 시각)에 대해 결정적이다.
+// 웨이퍼 제조·산화·포토·식각·증착·이온주입·금속 배선 상세 화면의 시뮬레이션 데이터. (장비, 시각)에 대해 결정적이다.
 // scripts/db.mts가 Node로 직접 실행하므로 import 경로에 .ts 확장자가 필요하다.
 
 import { PROCESSES } from "../processes.ts";
@@ -14,7 +14,10 @@ import {
 } from "../simulation.ts";
 import { predictThickness } from "./deal-grove.ts";
 import {
+  CONSUMABLE_METRIC,
   DEFECT_KINDS,
+  FILM_STEPS,
+  implantDepth,
   INSPECTION_STEP,
   OXIDATION_METRICS,
   OXIDATION_STEP,
@@ -32,7 +35,7 @@ import {
 import type { DetailRaw, DetailSource, RunMap } from "./source.ts";
 
 const EXCURSION_RATE = 0.02;
-/** 포토·식각은 장비가 매시간 처리하므로 이탈 비율을 낮춘다. */
+/** 종합 화면의 공정은 장비가 매시간 처리하므로 이탈 비율을 낮춘다. */
 const PATTERN_EXCURSION_RATE = 0.008;
 const MAP_LOOKBACK_HOURS = 14 * 24;
 
@@ -46,7 +49,7 @@ type SimTool = {
   everyHours: number;
   batch: number;
   scrapRate: number;
-  /** 장비와 가동 이력이 종합 화면과 같다(포토·식각). */
+  /** 장비와 가동 이력이 종합 화면과 같다. */
   shared?: boolean;
 };
 
@@ -68,6 +71,43 @@ const PATTERN_TOOLS: SimTool[] = (["photo", "etch"] as const).flatMap((id) => {
     shared: true,
   }));
 });
+
+const sharedTool = (key: number, index: number, process: DetailProcessId, step: string): SimTool => ({
+  id: toolName(key, index),
+  process,
+  step,
+  key,
+  index,
+  everyHours: 1,
+  batch: 0,
+  scrapRate: 0,
+  shared: true,
+});
+const overviewKey = (id: string) => PROCESSES.findIndex((process) => process.id === id);
+
+/** 증착·이온주입·CMP는 종합 화면의 장비를 그대로 쓰고, 배리어·도금 장비만 새로 둔다. */
+const FILM_TOOLS: SimTool[] = [
+  ...["pvd", "cvd", "cvd", "ald"].map((step, i) => sharedTool(overviewKey("cvd"), i, "cvd", step)),
+  ...[0, 1, 2, 3].map((i) => sharedTool(overviewKey("implant"), i, "implant", "implant")),
+  ...[
+    { step: "barrier", prefix: "BAR", key: 30 },
+    { step: "ecd", prefix: "ECD", key: 31 },
+  ].flatMap(({ step, prefix, key }) =>
+    [0, 1].map((index) => ({
+      id: `${prefix}-0${index + 1}`,
+      process: "metal" as const,
+      step,
+      key,
+      index,
+      everyHours: 1,
+      batch: 0,
+      scrapRate: 0.006,
+    })),
+  ),
+  ...[0, 1, 2, 3].map((i) => sharedTool(overviewKey("cmp"), i, "metal", "cmp")),
+];
+/** 종합 화면의 SPC 항목과 같은 측정값 */
+const OVERVIEW_METRICS: Record<string, string> = { cvd: "thickness", implant: "rs", cmp: "removal_rate" };
 
 const WAFER_TOOLS: Record<WaferStepId, { prefix: string; scrapRate: number }> = {
   ingot: { prefix: "CZ", scrapRate: 0.012 },
@@ -102,6 +142,7 @@ export const DETAIL_TOOLS: SimTool[] = [
     scrapRate: 0.006,
   })),
   ...PATTERN_TOOLS,
+  ...FILM_TOOLS,
 ];
 
 export type SimRun = RunMap & {
@@ -231,12 +272,75 @@ function simulatePatternRun(tool: SimTool, process: PatternId, hour: number): Si
   };
 }
 
+function simulateFilmRun(tool: SimTool, hour: number): SimRun {
+  const { key, index } = tool;
+  const keys = [key, index, hour];
+  const spec = FILM_STEPS.find((step) => step.id === tool.step)!;
+  const metrics = [...spec.quality, ...spec.inputs];
+  const excursion =
+    rand(104, ...keys) < PATTERN_EXCURSION_RATE
+      ? Math.floor(rand(105, ...keys) * metrics.length)
+      : -1;
+
+  const values: Record<string, number> = {};
+  metrics.forEach((metric, i) => {
+    const sign = metric.upperOnly || rand(106, ...keys) < 0.5 ? 1 : -1;
+    const z = i === excursion ? sign * 3.6 : 0.75 * gaussian(...keys, i);
+    let value = metric.center + z * metric.sigma;
+    if (metric.upperOnly) value = Math.max(metric.center * 0.2, value);
+    values[metric.id] = ["개", "회"].includes(metric.unit) ? Math.round(value) : value;
+  });
+
+  let scrap: number;
+  // 배리어·도금은 2대가 CMP 4대와 같은 양을 처리한다.
+  const wafers = toolMoves(key, index, hour) * (tool.shared ? 1 : 2);
+  if (tool.shared) {
+    const hourly = simulateHour(key, hour);
+    // 종합 화면의 SPC 측정값은 그 시각에 가동한 같은 단계의 첫 장비의 것으로 본다.
+    const first = FILM_TOOLS.find(
+      (t) => t.key === key && t.step === tool.step && toolState(key, t.index, hour) === "run",
+    );
+    const metric = OVERVIEW_METRICS[tool.step];
+    if (metric && first === tool) values[metric] = hourly.spcValue;
+    scrap = shareOfScrap(tool, hour, hourly.scrap.reduce((sum, row) => sum + row.count, 0));
+  } else {
+    scrap = Math.floor(
+      wafers * tool.scrapRate * (excursion >= 0 ? 4 : 1) + rand(107, ...keys),
+    );
+  }
+  // 서로 계산되는 항목은 값이 어긋나지 않게 맞춘다.
+  if (values.cycles) values.dep_rate = values.thickness / values.cycles;
+  else if (values.dep_rate) values.dep_rate = (values.thickness / values.dep_time) * 60;
+  if (values.energy) values.depth = implantDepth(values.energy).depth;
+
+  const sites = thicknessMap(values[spec.map], values.uniformity, keys);
+  values.uniformity = uniformityOf(sites);
+  const { hours } = spec.consumable;
+  values[CONSUMABLE_METRIC] =
+    (((hour + Math.floor(hours * rand(108, key, index))) % hours) / hours) * 100;
+
+  return {
+    run: `${tool.id}-${hour}`,
+    process: tool.process,
+    tool: tool.id,
+    step: tool.step,
+    method: null,
+    at: hour,
+    wafers,
+    scrap: Math.min(wafers, scrap),
+    values,
+    defects: defectMap(values.defect_count, keys, spec.defectKinds),
+    sites,
+  };
+}
+
 /** 그 시각에 끝난 처리. 장비가 멈춰 있거나 처리 주기가 아니면 null */
 export function simulateRun(tool: SimTool, hour: number): SimRun | null {
   const { key, index, everyHours, batch } = tool;
   if ((hour + index) % everyHours !== 0) return null;
   if (toolState(key, index, hour) !== "run") return null;
   if (isPattern(tool.process)) return simulatePatternRun(tool, tool.process, hour);
+  if (tool.process !== "wafer" && tool.process !== "oxidation") return simulateFilmRun(tool, hour);
 
   const keys = [key, index, hour];
   const method: Method | null =
@@ -327,6 +431,19 @@ export const detailSimulationSource: DetailSource = {
     return [...totals].map(([name, count]) => ({ name, count }));
   },
 
+  async defectKinds({ process, step, tool: toolId, from, to }) {
+    const totals = new Map<string, number>();
+    for (const tool of toolsOf(process)) {
+      if (tool.step !== step || (toolId !== null && tool.id !== toolId)) continue;
+      for (let hour = from; hour <= to; hour++) {
+        for (const { kind } of simulateRun(tool, hour)?.defects ?? []) {
+          totals.set(kind, (totals.get(kind) ?? 0) + 1);
+        }
+      }
+    }
+    return [...totals].map(([name, count]) => ({ name, count }));
+  },
+
   async load({ process, tool: toolId, from, to, bucketHours, bucketCount }) {
     const start = from - bucketHours * bucketCount;
     const data: DetailRaw = {
@@ -357,7 +474,7 @@ export const detailSimulationSource: DetailSource = {
         for (const [metric, value] of Object.entries(values)) {
           const row = { run, tool: tool.id, step, method, metric, value };
           if (matches && bucket >= 0) {
-            last.set(`${method}/${metric}/${bucket}`, { ...row, bucket });
+            last.set(`${step}/${method}/${metric}/${bucket}`, { ...row, bucket });
           }
           if (hour > to - 24) data.recent.push({ ...row, at: hour });
         }

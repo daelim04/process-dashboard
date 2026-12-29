@@ -4,6 +4,14 @@ import type { ToolState } from "./processes.ts";
 
 export const HOUR = 3_600_000;
 
+/**
+ * 화면 데이터 캐시. 값은 1분쯤 늦을 수 있다.
+ * Next 기본 메모리 캐시는 revalidate가 지나면 버린다. expire는 revalidate보다 커야 한다.
+ */
+export const DASHBOARD_CACHE_LIFE = { stale: 30, revalidate: 60, expire: 61 };
+/** 알람 확인이나 새로고침 때 이 태그로 캐시를 비운다. */
+export const DASHBOARD_CACHE_TAG = "dashboard";
+
 const PERIODS = {
   "24h": { label: "최근 24시간", buckets: 24, hours: 1 },
   "7d": { label: "최근 7일", buckets: 28, hours: 6 },

@@ -21,7 +21,7 @@ export const SAMPLE_LINES: Line[] = [
 
 const PROFILES: Record<
   ProcessId,
-  { toolPrefix: string; scrapRate: number; defects: string[] }
+  { toolPrefix: string; tools?: string[]; scrapRate: number; defects: string[] }
 > = {
   photo: {
     toolPrefix: "PHO",
@@ -35,6 +35,8 @@ const PROFILES: Record<
   },
   cvd: {
     toolPrefix: "CVD",
+    // 증착 방식마다 장비가 다르다. detail/simulation.ts의 증착 단계와 순서가 같다.
+    tools: ["PVD-01", "CVD-01", "CVD-02", "ALD-01"],
     scrapRate: 0.007,
     defects: ["두께 불균일", "파티클", "박막 박리", "핀홀"],
   },
@@ -80,8 +82,10 @@ function spcSample(process: number, hour: number) {
   return { value: center + z * sigma, excursion };
 }
 
-export const toolName = (process: number, tool: number) =>
-  `${PROFILES[PROCESSES[process].id].toolPrefix}-0${tool + 1}`;
+export function toolName(process: number, tool: number): string {
+  const { toolPrefix, tools } = PROFILES[PROCESSES[process].id];
+  return tools?.[tool] ?? `${toolPrefix}-0${tool + 1}`;
+}
 
 /** 가동 중인 장비 한 대의 시간당 처리 매수 */
 export function toolMoves(process: number, tool: number, hour: number): number {

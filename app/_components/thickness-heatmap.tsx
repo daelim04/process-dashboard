@@ -29,6 +29,7 @@ export function ThicknessHeatmap({
   narrow = false,
   label = "산화막 두께",
   unit = "nm",
+  digits = 1,
 }: {
   sites: number[];
   uniformity: number;
@@ -40,12 +41,16 @@ export function ThicknessHeatmap({
   /** 측정 항목 이름과 단위 */
   label?: string;
   unit?: string;
+  /** 평균·최소·최대의 소수 자릿수. 범례와 점별 값은 한 자리 더 쓴다. */
+  digits?: number;
 }) {
   const [active, setActive] = useState<number | null>(null);
   const min = Math.min(...sites);
   const max = Math.max(...sites);
   const mean = sites.reduce((total, v) => total + v, 0) / sites.length;
   const step = (max - min) / COLORS.length || 1;
+  // 구간 폭이 좁을 때만 소수 자리를 늘린다.
+  const legendDigits = step < 2 * 10 ** -digits ? digits + 1 : digits;
   const color = (value: number) =>
     COLORS[Math.min(COLORS.length - 1, Math.floor((value - min) / step))];
   const siteName = (i: number) => {
@@ -59,13 +64,13 @@ export function ThicknessHeatmap({
 
   return (
     <div>
-      <div className={`flex flex-wrap items-center ${narrow ? "gap-3" : compact ? "gap-4" : "gap-6"}`}>
-        <div className={`relative w-full ${narrow ? "max-w-28 [@media(max-height:760px)]:max-w-24" : compact ? "max-w-36" : "max-w-72"}`}>
+      <div className={`flex flex-wrap items-center ${narrow ? "gap-2 min-[1440px]:gap-3" : compact ? "gap-4" : "gap-6"}`}>
+        <div className={`relative w-full ${narrow ? "max-w-28 max-[1439px]:max-w-20 [@media(max-height:760px)]:max-w-20" : compact ? "max-w-36" : "max-w-72"}`}>
           <svg
             viewBox="-1.05 -1.05 2.1 2.1"
             className="w-full"
             role="img"
-            aria-label={`${name} ${label} 분포, 평균 ${mean.toFixed(1)}${unit}, 균일도 ${uniformity.toFixed(2)}%. 측정값은 표로 볼 수 있습니다.`}
+            aria-label={`${name} ${label} 분포, 평균 ${mean.toFixed(digits)}${unit}, 균일도 ${uniformity.toFixed(2)}%. 측정값은 표로 볼 수 있습니다.`}
             onPointerLeave={() => setActive(null)}
           >
             {sites.map((value, i) => {
@@ -91,7 +96,7 @@ export function ThicknessHeatmap({
                 top: `calc(${round((0.5 - THICKNESS_SITES[active].y / 2.1) * 100)}% + 14px)`,
               }}
             >
-              <strong>{sites[active].toFixed(2)} {unit}</strong>{" "}
+              <strong>{sites[active].toFixed(digits + 1)} {unit}</strong>{" "}
               <span className="text-muted">
                 {siteName(active)} · 평균 대비{" "}
                 {(((sites[active] - mean) / mean) * 100).toFixed(2)}%
@@ -99,14 +104,14 @@ export function ThicknessHeatmap({
             </div>
           )}
         </div>
-        <div className={`flex text-sm ${compact ? `items-center ${narrow ? "gap-3" : "gap-4"}` : "flex-col gap-4"}`}>
-          <dl className="grid grid-cols-[auto_auto] gap-x-4 gap-y-1 tabular-nums">
+        <div className={`flex text-sm ${compact ? `items-center ${narrow ? "gap-2 max-[1439px]:text-xs min-[1440px]:gap-3" : "gap-4"}` : "flex-col gap-4"}`}>
+          <dl className={`grid grid-cols-[auto_auto] gap-y-1 tabular-nums ${narrow ? "gap-x-2 min-[1440px]:gap-x-4" : "gap-x-4"}`}>
             <dt className="text-muted">평균</dt>
-            <dd className="text-right">{mean.toFixed(1)}{suffix}</dd>
+            <dd className="text-right">{mean.toFixed(digits)}{suffix}</dd>
             <dt className="text-muted">최소</dt>
-            <dd className="text-right">{min.toFixed(1)}{suffix}</dd>
+            <dd className="text-right">{min.toFixed(digits)}{suffix}</dd>
             <dt className="text-muted">최대</dt>
-            <dd className="text-right">{max.toFixed(1)}{suffix}</dd>
+            <dd className="text-right">{max.toFixed(digits)}{suffix}</dd>
             <dt className="text-muted">균일도</dt>
             <dd className="text-right">{uniformity.toFixed(2)}%</dd>
           </dl>
@@ -118,7 +123,7 @@ export function ThicknessHeatmap({
               {COLORS.map((fill, i) => (
                 <li key={fill} className="flex items-center gap-2">
                   <span className="h-3 w-5 rounded-sm" style={{ background: fill }} />
-                  {(min + i * step).toFixed(2)}–{(min + (i + 1) * step).toFixed(2)}
+                  {(min + i * step).toFixed(legendDigits)}–{(min + (i + 1) * step).toFixed(legendDigits)}
                 </li>
               ))}
             </ul>
@@ -139,7 +144,7 @@ export function ThicknessHeatmap({
               {sites.map((value, i) => (
                 <tr key={i} className="border-t border-grid">
                   <td className="py-1">{siteName(i)}</td>
-                  <td className="py-1 text-right">{value.toFixed(2)} {unit}</td>
+                  <td className="py-1 text-right">{value.toFixed(digits + 1)} {unit}</td>
                 </tr>
               ))}
             </tbody>

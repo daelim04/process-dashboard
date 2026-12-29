@@ -1,8 +1,13 @@
 import { postgresSource, query, timestamp } from "../postgres.ts";
+import type { DetailProcessId } from "./metrics.ts";
 import type { DetailRaw, DetailSource, RunMap } from "./source.ts";
 
 const EPOCH_HOUR = (column: string) =>
   `(extract(epoch from ${column}) / 3600)::float8`;
+
+/** 종합 현황과 함께 쓰는 CMP 장비는 tools에 cmp 공정으로 들어 있다. */
+const toolProcesses = (process: DetailProcessId): string[] =>
+  process === "metal" ? ["metal", "cmp"] : [process];
 
 export const detailPostgresSource: DetailSource = {
   isSimulated: postgresSource.isSimulated,
@@ -28,6 +33,19 @@ export const detailPostgresSource: DetailSource = {
     );
   },
 
+  async defectKinds({ process, step, tool, from, to }) {
+    return query<{ name: string; count: number }>(
+      `select d.kind as name, count(*)::int as count
+         from process_runs r
+         join run_defects d on d.run_id = r.run_id
+        where r.process_id = $1 and r.step = $2
+          and r.finished_at >= $3::timestamptz and r.finished_at < $4::timestamptz
+          and ($5::text is null or r.tool_id = $5)
+        group by 1`,
+      [process, step, timestamp(from), timestamp(to + 1), tool],
+    );
+  },
+
   async load({ process, tool, from, to, bucketHours, bucketCount }) {
     const origin = timestamp(from);
     const start = timestamp(from - bucketHours * bucketCount);
@@ -47,7 +65,7 @@ export const detailPostgresSource: DetailSource = {
           [process, origin, bucketSeconds, start, end],
         ),
         query<DetailRaw["byBucket"][number]>(
-          `select distinct on (method, metric, bucket)
+          `select distinct on (step, method, metric, bucket)
                   run, tool, step, method, metric, value, bucket
              from (select ${measurement}, ${bucket} as bucket, r.finished_at
                      from process_runs r
@@ -55,7 +73,7 @@ export const detailPostgresSource: DetailSource = {
                     where r.process_id = $1
                       and r.finished_at >= $2::timestamptz and r.finished_at < $4::timestamptz
                       and ($5::text is null or r.tool_id = $5)) samples
-            order by method, metric, bucket, finished_at desc, run desc`,
+            order by step, method, metric, bucket, finished_at desc, run desc`,
           [process, origin, bucketSeconds, end, tool],
         ),
         query<DetailRaw["recent"][number]>(
@@ -87,13 +105,13 @@ export const detailPostgresSource: DetailSource = {
                     select r.step from process_runs r
                      where r.tool_id = t.id
                      order by r.finished_at desc limit 1) last_run on true
-            where t.process_id = $1
+            where t.process_id = any($1::text[])
               and e.started_at < $3::timestamptz
               and e.started_at >= coalesce(
                     (select max(p.started_at) from tool_events p
                       where p.tool_id = t.id and p.started_at <= $2::timestamptz), $2::timestamptz)
             order by t.id, e.started_at`,
-          [process, start, end],
+          [toolProcesses(process), start, end],
         ),
       ]);
     return { production, byBucket, recent, uniformity, toolEvents };

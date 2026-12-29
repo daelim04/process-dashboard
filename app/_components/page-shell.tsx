@@ -1,4 +1,5 @@
 import { SideMenu, type MenuSelection } from "./side-menu";
+import { ThemeToggle } from "./theme-toggle";
 
 /** 왼쪽 메뉴와 본문 */
 export function PageShell({
@@ -19,7 +20,14 @@ export function PageShell({
     >
       <SideMenu {...menu} />
       <div className={`flex min-w-0 flex-1 flex-col ${fill ? "xl:min-h-0" : ""}`}>
-        <h1 className={fill ? "sr-only" : "mb-4 text-xl font-semibold"}>{title}</h1>
+        {fill ? (
+          <h1 className="sr-only">{title}</h1>
+        ) : (
+          <div className="mb-4 flex items-center justify-between gap-3">
+            <h1 className="text-xl font-semibold">{title}</h1>
+            <ThemeToggle />
+          </div>
+        )}
         {children}
       </div>
     </main>
