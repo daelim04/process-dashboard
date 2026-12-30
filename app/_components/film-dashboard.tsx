@@ -171,7 +171,7 @@ export async function FilmDashboard({
 }
 
 /** 마지막 측정값과 관리 범위 안의 위치 */
-function KeyValues({ series }: { series: MetricSeries[] }) {
+export function KeyValues({ series }: { series: MetricSeries[] }) {
   return (
     <ul className="flex min-h-0 flex-col justify-around gap-2 [@media(max-height:760px)]:gap-0">
       {series.map(({ key, metric, points }) => {

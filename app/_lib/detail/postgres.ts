@@ -46,6 +46,29 @@ export const detailPostgresSource: DetailSource = {
     );
   },
 
+  async binCounts({ process, step, tool, from, to, bucketHours, bucketCount }) {
+    return query<{ bucket: number; bin: number; count: number }>(
+      `select floor(extract(epoch from r.finished_at - $1::timestamptz) / $2::int)::int as bucket,
+              die.bin::int as bin, count(*)::int as count
+         from process_runs r
+         join run_bin_maps b on b.run_id = r.run_id
+        cross join unnest(b.bins) as die (bin)
+        where r.process_id = $7 and r.step = $3
+          and r.finished_at >= $4::timestamptz and r.finished_at < $5::timestamptz
+          and ($6::text is null or r.tool_id = $6)
+        group by 1, 2`,
+      [
+        timestamp(from),
+        bucketHours * 3600,
+        step,
+        timestamp(from - bucketHours * bucketCount),
+        timestamp(to + 1),
+        tool,
+        process,
+      ],
+    );
+  },
+
   async load({ process, tool, from, to, bucketHours, bucketCount }) {
     const origin = timestamp(from);
     const start = timestamp(from - bucketHours * bucketCount);
@@ -123,9 +146,10 @@ export const detailPostgresSource: DetailSource = {
               ${EPOCH_HOUR("r.finished_at")} as at,
               coalesce((select json_agg(json_build_object('x', d.x, 'y', d.y, 'kind', d.kind))
                           from run_defects d where d.run_id = r.run_id), '[]') as defects,
-              t.sites
+              t.sites, b.bins
          from process_runs r
          left join run_thickness_maps t on t.run_id = r.run_id
+         left join run_bin_maps b on b.run_id = r.run_id
         where r.process_id = $1 and r.step = $2 and r.finished_at < $3::timestamptz
           and ($4::text is null or r.tool_id = $4)
           and ($5::text is null or r.method = $5)

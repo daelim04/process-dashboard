@@ -100,7 +100,7 @@ model AlarmAcknowledgement {
 /// processId, step, metric 값은 app/_lib/detail/metrics.ts의 id와 같아야 한다.
 model ProcessRun {
   runId        String           @id @map("run_id")
-  /// wafer, oxidation, photo, etch, cvd, implant, metal
+  /// wafer, oxidation, photo, etch, cvd, implant, metal, eds
   processId    String           @map("process_id")
   step         String
   toolId       String           @map("tool_id")
@@ -113,6 +113,7 @@ model ProcessRun {
   measurements RunMeasurement[]
   defects      RunDefect[]
   thicknessMap RunThicknessMap?
+  binMap       RunBinMap?
 
   @@index([processId, finishedAt], map: "process_runs_process_idx")
   @@index([toolId, finishedAt], map: "process_runs_tool_idx")
@@ -149,4 +150,13 @@ model RunThicknessMap {
   run   ProcessRun @relation(fields: [runId], references: [runId], onDelete: Cascade, onUpdate: NoAction)
 
   @@map("run_thickness_maps")
+}
+
+/// EDS 검사의 칩별 Bin 번호. 순서는 metrics.ts의 DIES와 같다.
+model RunBinMap {
+  runId String     @id @map("run_id")
+  bins  Int[]
+  run   ProcessRun @relation(fields: [runId], references: [runId], onDelete: Cascade, onUpdate: NoAction)
+
+  @@map("run_bin_maps")
 }

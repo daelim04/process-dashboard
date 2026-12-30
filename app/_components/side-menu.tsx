@@ -1,8 +1,10 @@
 import Link from "next/link";
 import type { DetailTool } from "../_lib/detail/data";
 import {
+  EDS_STEPS,
   FILMS,
   METHODS,
+  PACKAGING_STEPS,
   PHOTO_STAGES,
   RECIPES,
   WAFER_STEPS,
@@ -16,7 +18,7 @@ type Item = { label: string; href?: Href; active?: boolean; children?: Item[] };
 type Section = { label: string; icon: keyof typeof ICONS; items: Item[] };
 
 export type MenuSelection = {
-  path: "/" | "/wafer" | "/oxidation" | "/photo" | "/etch" | FilmSpec["path"];
+  path: "/" | "/wafer" | "/oxidation" | "/photo" | "/etch" | "/eds" | "/packaging" | FilmSpec["path"];
   period?: string;
   process?: string | null;
   step?: string | null;
@@ -140,8 +142,24 @@ function sections({ path, period, step, method, tool, tools = [] }: MenuSelectio
       icon: "metal",
       items: film("metal"),
     },
-    { label: "EDS 검사", icon: "test", items: soon("전기 특성 검사", "불량 선별·수선") },
-    { label: "패키징", icon: "package", items: soon("칩 절단", "접착·배선", "성형·최종 검사") },
+    {
+      label: "EDS 검사",
+      icon: "test",
+      items: EDS_STEPS.map(({ id, name }, i) => ({
+        label: name,
+        href: href("/eds", { step: id }),
+        active: path === "/eds" && (step ? step === id : i === 0),
+      })),
+    },
+    {
+      label: "패키징",
+      icon: "package",
+      items: PACKAGING_STEPS.map(({ id, name }, i) => ({
+        label: name,
+        href: href("/packaging", { step: id }),
+        active: path === "/packaging" && (step ? step === id : i === 0),
+      })),
+    },
   ];
   return list;
 }

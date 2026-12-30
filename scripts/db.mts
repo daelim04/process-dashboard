@@ -38,7 +38,8 @@ async function clearData(tx: Prisma.TransactionClient) {
   await tx.$executeRawUnsafe(
     `truncate lines, hourly_production, hourly_scrap, spc_measurements, tool_events,
               tools, process_wip, alarm_acknowledgements, dashboard_meta,
-              process_runs, run_measurements, run_defects, run_thickness_maps`,
+              process_runs, run_measurements, run_defects, run_thickness_maps,
+              run_bin_maps`,
   );
 }
 
@@ -87,6 +88,13 @@ async function seedRuns(tx: Prisma.TransactionClient, from: number, to: number):
      select run_id, sites::float8[] from unnest($1::text[], $2::text[]) as t (run_id, sites)`,
     maps.map((r) => r.run),
     maps.map((r) => `{${r.sites!.join(",")}}`),
+  );
+  const binMaps = runs.filter((r) => r.bins !== null);
+  await tx.$executeRawUnsafe(
+    `insert into run_bin_maps (run_id, bins)
+     select run_id, bins::int[] from unnest($1::text[], $2::text[]) as t (run_id, bins)`,
+    binMaps.map((r) => r.run),
+    binMaps.map((r) => `{${r.bins!.join(",")}}`),
   );
   return runs.length;
 }

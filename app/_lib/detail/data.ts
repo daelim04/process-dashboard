@@ -17,8 +17,11 @@ import {
 import type { ToolState } from "../processes.ts";
 import { predictThickness } from "./deal-grove.ts";
 import {
+  BINS,
   CONSUMABLE_METRIC,
   cpkOf,
+  EDS_STEPS,
+  isGoodBin,
   DETAIL_YIELD_TARGETS,
   FILM_STEPS,
   FILMS,
@@ -26,17 +29,20 @@ import {
   METHODS,
   OXIDATION_METRICS,
   OXIDATION_STEP,
+  PACKAGING_STEPS,
   PATTERNS,
   PHOTO_STAGES,
   RECIPES,
   WAFER_STEPS,
   ZONE_METRICS,
   type DetailProcessId,
+  type EdsStep,
   type FilmId,
   type FilmStep,
   type Level,
   type Method,
   type Metric,
+  type PackagingStep,
   type PatternId,
   type PhotoStageId,
   type WaferStepId,
@@ -118,13 +124,23 @@ export const parseText = (value: unknown): string | null =>
   typeof value === "string" && value !== "" ? value : null;
 
 /** 주소에 단계가 없거나 잘못되었으면 첫 단계 */
+export function parseEdsStep(value: unknown): EdsStep {
+  return EDS_STEPS.find((step) => step.id === value) ?? EDS_STEPS[0];
+}
+
+/** 주소에 단계가 없거나 잘못되었으면 첫 단계 */
+export function parsePackagingStep(value: unknown): PackagingStep {
+  return PACKAGING_STEPS.find((step) => step.id === value) ?? PACKAGING_STEPS[0];
+}
+
+/** 주소에 단계가 없거나 잘못되었으면 첫 단계 */
 export function parseFilmStep(id: FilmId, value: unknown): FilmStep {
   const { steps } = FILMS[id];
   return steps.find((step) => step.id === value) ?? steps[0];
 }
 
 function patternMetrics(id: string): Metric[] | undefined {
-  const film = FILM_STEPS.find((step) => step.id === id);
+  const film = [...FILM_STEPS, ...EDS_STEPS, ...PACKAGING_STEPS].find((step) => step.id === id);
   if (film) return [...film.quality, ...film.inputs];
   if (id !== "photo" && id !== "etch") return undefined;
   return [...PATTERNS[id].quality, ...PATTERNS[id].inputs];
@@ -209,7 +225,7 @@ function toSeries(
       { label: "UCL", value: limit(center + 3 * sigma) },
       { label: "CL", value: center },
       ...(upperOnly ? [] : [{ label: "LCL", value: limit(center - 3 * sigma) }]),
-    ],
+    ].filter((ref) => !(metric.lowerOnly && ref.label === "UCL")),
   };
 }
 
@@ -369,6 +385,8 @@ async function loadDetail(
     currentRows,
     allTools: allTools.map(toDetailTool),
     periodHours: totalHours,
+    bucketHours,
+    bucketCount,
     usedSteps,
     labels,
     from,
@@ -697,6 +715,167 @@ export async function getFilmDetail(id: FilmId, filters: DetailFilters, stepId: 
   };
 }
 
+type BinCount = { bucket: number; bin: number; count: number };
+
+/** 수율 = 양품 ÷ 전체. 판정한 것이 없으면 null */
+function binYield(rows: BinCount[]): number | null {
+  const total = rows.reduce((sum, row) => sum + row.count, 0);
+  const good = rows.filter((row) => isGoodBin(row.bin)).reduce((sum, row) => sum + row.count, 0);
+  return total === 0 ? null : good / total;
+}
+
+/** 수율을 Bin에서 계산하는 단계(EDS·패키징)의 관리도, 장비, 불량 파레토 */
+function binStep(
+  detail: NonNullable<Awaited<ReturnType<typeof loadDetail>>>,
+  step: EdsStep | PackagingStep,
+  binNames: readonly string[],
+  counts: BinCount[],
+  target: number,
+  tool: string | null,
+) {
+  const { raw, labels, allTools } = detail;
+  const current = counts.filter((row) => row.bucket >= 0);
+  const measured = raw.byBucket.filter((row) => row.step === step.id);
+  const recent = raw.recent.filter(
+    (row) => row.step === step.id && (tool === null || row.tool === tool),
+  );
+  const quality = step.quality.map((metric): MetricSeries => {
+    const series = {
+      ...toSeries(metric, metric.id, step.name, measured, labels),
+      cpk: cpkOf(
+        metric,
+        recent.filter((row) => row.metric === metric.id).map((row) => row.value),
+      ),
+    };
+    if (metric.id !== "yield") return series;
+    // 수율은 마지막 값이 아니라 구간의 모든 판정으로 계산하고 목표선을 함께 긋는다.
+    return {
+      ...series,
+      points: labels.flatMap((label, bucket) => {
+        const ratio = binYield(current.filter((row) => row.bucket === bucket));
+        if (ratio === null) return [];
+        const value = ratio * 100;
+        return [{ label, value, flagged: levelOf(metric, value) === "abnormal" }];
+      }),
+      references: [{ label: "목표", value: target * 100 }, ...series.references.filter((r) => r.label === "LCL")],
+    };
+  });
+  const stepTools = allTools.filter((t) => t.step === step.id);
+  return {
+    stepTools,
+    consumables: stepTools.map((t) => consumableOf(t.id, raw.recent)),
+    quality,
+    inputs: step.inputs.map((metric) => toSeries(metric, metric.id, step.name, measured, labels)),
+    binPareto: binNames
+      .map((name, i) => ({
+        name,
+        count: isGoodBin(i + 1)
+          ? 0
+          : current.filter((row) => row.bin === i + 1).reduce((sum, row) => sum + row.count, 0),
+      }))
+      .filter((row) => row.count > 0)
+      .sort((a, b) => b.count - a.count),
+  };
+}
+
+const loadEds = (filters: DetailFilters, step: string | null) =>
+  loadDetail("eds", filters, EDS_STEPS, step, null);
+
+/** EDS 검사의 한 단계. 아직 실적 데이터가 없으면 null을 반환한다. */
+export async function getEdsDetail(filters: DetailFilters, stepId: string) {
+  "use cache";
+  cacheLife(DASHBOARD_CACHE_LIFE);
+  cacheTag(DASHBOARD_CACHE_TAG);
+  const step = parseEdsStep(stepId);
+  const detail = await loadEds(filters, step.id);
+  if (!detail) return null;
+  const { view, from, to, source, bucketHours, bucketCount } = detail;
+  const counts = await source.binCounts({
+    process: "eds",
+    step: step.id,
+    tool: filters.tool,
+    from,
+    to,
+    bucketHours,
+    bucketCount,
+  });
+  const currentYield = binYield(counts.filter((row) => row.bucket >= 0));
+  const previousYield = binYield(counts.filter((row) => row.bucket < 0));
+  const yieldTarget = DETAIL_YIELD_TARGETS.eds[step.id];
+  return {
+    ...view,
+    current: { ...view.current, yield: currentYield },
+    previous:
+      view.previous && previousYield !== null
+        ? { ...view.previous, yield: previousYield }
+        : null,
+    yieldTarget,
+    ...binStep(detail, step, BINS, counts, yieldTarget, filters.tool),
+  };
+}
+
+const loadPackaging = (filters: DetailFilters, step: string | null) =>
+  loadDetail("packaging", filters, PACKAGING_STEPS, step, null);
+
+const product = (values: (number | null)[]) =>
+  values.reduce<number | null>((total, v) => (total === null || v === null ? null : total * v), 1);
+
+/** 패키징의 한 단계. 아직 실적 데이터가 없으면 null을 반환한다. */
+export async function getPackagingDetail(filters: DetailFilters, stepId: string) {
+  "use cache";
+  cacheLife(DASHBOARD_CACHE_LIFE);
+  cacheTag(DASHBOARD_CACHE_TAG);
+  const step = parsePackagingStep(stepId);
+  const detail = await loadPackaging(filters, step.id);
+  if (!detail) return null;
+  const { view, from, to, source, bucketHours, bucketCount } = detail;
+  const range = { from, to, bucketHours, bucketCount };
+  const [counts, all, eds] = await Promise.all([
+    source.binCounts({ process: "packaging", step: step.id, tool: filters.tool, ...range }),
+    Promise.all(
+      PACKAGING_STEPS.map(({ id }) =>
+        source.binCounts({ process: "packaging", step: id, tool: null, ...range }),
+      ),
+    ),
+    // EDS의 마지막 단계(수선 후) 수율을 누적 수율의 시작으로 쓴다.
+    source.binCounts({ process: "eds", step: "repair", tool: null, ...range }),
+  ]);
+  const now = (rows: BinCount[]) => binYield(rows.filter((row) => row.bucket >= 0));
+  const before = (rows: BinCount[]) => binYield(rows.filter((row) => row.bucket < 0));
+  const assemblySteps = PACKAGING_STEPS.map((s, i) => ({ ...s, i })).filter((s) => s.id !== "final");
+  // 조립 수율에서 장비를 고르면 지금 단계만 그 장비의 값을 쓴다.
+  const assembly = (of: typeof now) =>
+    product(assemblySteps.map((s) => of(s.id === step.id ? counts : all[s.i])));
+  const isFinal = step.id === "final";
+  const currentYield = isFinal ? now(counts) : assembly(now);
+  const previousYield = isFinal ? before(counts) : assembly(before);
+  const finalRows = all[PACKAGING_STEPS.findIndex((s) => s.id === "final")];
+  const stages = [
+    { name: "EDS", value: now(eds) },
+    { name: "조립", value: product(assemblySteps.map((s) => now(all[s.i]))) },
+    { name: "파이널 테스트", value: now(finalRows) },
+  ];
+  const targets = DETAIL_YIELD_TARGETS.packaging;
+  return {
+    ...view,
+    current: { ...view.current, yield: currentYield },
+    previous:
+      view.previous && previousYield !== null
+        ? { ...view.previous, yield: previousYield }
+        : null,
+    yieldTarget: isFinal ? targets.final : targets.assembly,
+    cumulative: { stages, total: product(stages.map((s) => s.value)) },
+    ...binStep(
+      detail,
+      step,
+      step.bins,
+      counts,
+      isFinal ? targets.final : targets.step,
+      filters.tool,
+    ),
+  };
+}
+
 /** 상세 화면에서 현재 발생 중인 알람일 때만 확인 처리한다. */
 export async function acknowledgeActiveDetailAlarm(id: string): Promise<void> {
   const filters: DetailFilters = { period: "24h", tool: null, run: null };
@@ -705,6 +884,8 @@ export async function acknowledgeActiveDetailAlarm(id: string): Promise<void> {
     getOxidationDetail(filters, null),
     getPatternDetail("photo", filters, null),
     getPatternDetail("etch", filters, null),
+    loadEds(filters, null).then((detail) => detail?.view),
+    loadPackaging(filters, null).then((detail) => detail?.view),
     ...(Object.keys(FILMS) as FilmId[]).map((film) =>
       loadFilm(film, filters, null).then((detail) => detail?.view),
     ),

@@ -55,6 +55,8 @@ export type RunMap = {
   defects: { x: number; y: number; kind: string }[];
   /** THICKNESS_SITES 순서의 측정값(산화 두께, CD, 식각률, 막 두께, 면저항) */
   sites: number[] | null;
+  /** EDS는 DIES 순서의 칩 Bin, 패키징은 패키지별 Bin 번호. 다른 공정은 null */
+  bins: number[] | null;
 };
 
 export type MapOptions = {
@@ -86,6 +88,16 @@ export interface DetailSource {
   }): Promise<{ name: string; count: number }[]>;
   /** 최근 처리의 결함 위치 또는 49점 분포(최신순) */
   recentMaps(options: MapOptions): Promise<RunMap[]>;
+  /** [from - bucketHours*bucketCount, to]의 Bin별 개수(EDS 칩, 패키징 패키지). 음수 구간은 직전 기간이다. */
+  binCounts(options: {
+    process: "eds" | "packaging";
+    step: string;
+    tool: string | null;
+    from: number;
+    to: number;
+    bucketHours: number;
+    bucketCount: number;
+  }): Promise<{ bucket: number; bin: number; count: number }[]>;
   acknowledgedAlarms(ids: string[]): Promise<Set<string>>;
   acknowledge(id: string): Promise<void>;
 }

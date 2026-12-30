@@ -15,12 +15,17 @@ import {
 import { predictThickness } from "./deal-grove.ts";
 import {
   CONSUMABLE_METRIC,
+  DIES,
+  EDS_STEPS,
+  isGoodBin,
   DEFECT_KINDS,
   FILM_STEPS,
   implantDepth,
   INSPECTION_STEP,
   OXIDATION_METRICS,
   OXIDATION_STEP,
+  PACKAGE_SAMPLE,
+  PACKAGING_STEPS,
   PATTERNS,
   THICKNESS_SITES,
   uniformityOf,
@@ -143,6 +148,38 @@ export const DETAIL_TOOLS: SimTool[] = [
   })),
   ...PATTERN_TOOLS,
   ...FILM_TOOLS,
+  ...[
+    { step: "test", prefix: "TST", key: 40, count: 4 },
+    { step: "repair", prefix: "RPR", key: 41, count: 2 },
+  ].flatMap(({ step, prefix, key, count }) =>
+    Array.from({ length: count }, (_, index) => ({
+      id: `${prefix}-0${index + 1}`,
+      process: "eds" as const,
+      step,
+      key,
+      index,
+      everyHours: 1,
+      batch: 25,
+      scrapRate: 0,
+    })),
+  ),
+  ...[
+    { step: "dice", prefix: "DCS", key: 50, count: 2 },
+    { step: "bond", prefix: "BND", key: 51, count: 4 },
+    { step: "mold", prefix: "MLD", key: 52, count: 2 },
+    { step: "final", prefix: "FTS", key: 53, count: 4 },
+  ].flatMap(({ step, prefix, key, count }) =>
+    Array.from({ length: count }, (_, index) => ({
+      id: `${prefix}-0${index + 1}`,
+      process: "packaging" as const,
+      step,
+      key,
+      index,
+      everyHours: 1,
+      batch: 25,
+      scrapRate: 0,
+    })),
+  ),
 ];
 
 export type SimRun = RunMap & {
@@ -269,6 +306,7 @@ function simulatePatternRun(tool: SimTool, process: PatternId, hour: number): Si
     values,
     defects: defectMap(values.defect_count, keys, spec.defectKinds),
     sites,
+    bins: null,
   };
 }
 
@@ -331,6 +369,128 @@ function simulateFilmRun(tool: SimTool, hour: number): SimRun {
     values,
     defects: defectMap(values.defect_count, keys, spec.defectKinds),
     sites,
+    bins: null,
+  };
+}
+
+/** 대표 웨이퍼 한 장의 칩별 Bin. 가끔 특정 모양으로 불량이 몰린다. */
+function binMap(keys: number[]): number[] {
+  const chance = rand(130, ...keys);
+  const angle = 2 * Math.PI * rand(131, ...keys);
+  const offset = 0.8 * (rand(132, ...keys) - 0.5);
+  const extra = (x: number, y: number) => {
+    const radius = Math.hypot(x, y);
+    if (chance < 0.012) return radius < 0.38 ? 0.6 : 0;
+    if (chance < 0.024) return radius > 0.8 ? 0.55 : 0;
+    if (chance < 0.032) {
+      const across = y * Math.cos(angle) - x * Math.sin(angle) - offset;
+      const along = x * Math.cos(angle) + y * Math.sin(angle);
+      return Math.abs(across) < 0.07 && Math.abs(along) < 0.7 ? 0.9 : 0;
+    }
+    if (chance < 0.04) {
+      return Math.hypot(x - 0.5 * Math.cos(angle), y - 0.5 * Math.sin(angle)) < 0.25 ? 0.85 : 0;
+    }
+    return 0;
+  };
+  return DIES.map(({ x, y }, i) => {
+    const edge = Math.hypot(x, y) > 0.82 ? 0.05 : 0;
+    if (rand(133, ...keys, i) >= 0.075 + edge + extra(x, y)) return 1;
+    const kind = rand(134, ...keys, i);
+    return kind < 0.2 ? 2 : kind < 0.6 ? 3 : kind < 0.85 ? 4 : 5;
+  });
+}
+
+function simulateEdsRun(tool: SimTool, hour: number): SimRun {
+  const { key, index } = tool;
+  const keys = [key, index, hour];
+  const spec = EDS_STEPS.find((step) => step.id === tool.step)!;
+  const metrics = [...spec.quality, ...spec.inputs];
+  const excursion =
+    rand(104, ...keys) < PATTERN_EXCURSION_RATE
+      ? Math.floor(rand(105, ...keys) * metrics.length)
+      : -1;
+  const values: Record<string, number> = {};
+  metrics.forEach((metric, i) => {
+    const bad = metric.upperOnly ? 1 : metric.lowerOnly ? -1 : rand(106, ...keys) < 0.5 ? 1 : -1;
+    const value = metric.center + (i === excursion ? bad * 3.6 : 0.75 * gaussian(...keys, i)) * metric.sigma;
+    values[metric.id] = Math.min(metric.unit === "%" ? 100 : Infinity, value);
+  });
+
+  let bins = binMap(keys);
+  if (tool.step === "repair") {
+    // 셀 불량(기능·속도)만 여분 셀로 고칠 수 있다.
+    const success = 0.6 + (values.repair_rate - 60) / 250;
+    const cells = bins.filter((bin) => bin === 3 || bin === 4).length;
+    bins = bins.map((bin, i) =>
+      (bin === 3 || bin === 4) && rand(135, ...keys, i) < success ? 6 : bin,
+    );
+    const repaired = bins.filter((bin) => bin === 6).length;
+    values.repair_rate = cells === 0 ? 100 : (repaired / cells) * 100;
+  }
+  values.yield = (bins.filter(isGoodBin).length / bins.length) * 100;
+  const { hours } = spec.consumable;
+  values[CONSUMABLE_METRIC] =
+    (((hour + Math.floor(hours * rand(108, key, index))) % hours) / hours) * 100;
+
+  return {
+    run: `${tool.id}-${hour}`,
+    process: "eds",
+    tool: tool.id,
+    step: tool.step,
+    method: null,
+    at: hour,
+    wafers: tool.batch,
+    // 칩 단위로 판정하므로 웨이퍼 폐기는 없다.
+    scrap: 0,
+    values,
+    defects: [],
+    sites: null,
+    bins,
+  };
+}
+
+function simulatePackagingRun(tool: SimTool, hour: number): SimRun {
+  const { key, index } = tool;
+  const keys = [key, index, hour];
+  const spec = PACKAGING_STEPS.find((step) => step.id === tool.step)!;
+  const metrics = [...spec.quality, ...spec.inputs];
+  const excursion =
+    rand(104, ...keys) < PATTERN_EXCURSION_RATE
+      ? Math.floor(rand(105, ...keys) * metrics.length)
+      : -1;
+  const values: Record<string, number> = {};
+  metrics.forEach((metric, i) => {
+    const bad = metric.upperOnly ? 1 : metric.lowerOnly ? -1 : rand(106, ...keys) < 0.5 ? 1 : -1;
+    const value = metric.center + (i === excursion ? bad * 3.6 : 0.75 * gaussian(...keys, i)) * metric.sigma;
+    values[metric.id] = Math.max(metric.upperOnly ? metric.center * 0.2 : -Infinity, value);
+  });
+
+  // 이상이 생긴 처리에서는 불량이 함께 늘어난다.
+  const scale = excursion >= 0 ? 6 : 1;
+  const bins = Array.from({ length: PACKAGE_SAMPLE }, (_, unit) => {
+    let chance = rand(136, ...keys, unit);
+    const kind = spec.failRates.findIndex((rate) => (chance -= rate * scale) < 0);
+    return kind < 0 ? 1 : kind + 2;
+  });
+  values.yield = (bins.filter(isGoodBin).length / bins.length) * 100;
+  const { hours } = spec.consumable;
+  values[CONSUMABLE_METRIC] =
+    (((hour + Math.floor(hours * rand(108, key, index))) % hours) / hours) * 100;
+
+  return {
+    run: `${tool.id}-${hour}`,
+    process: "packaging",
+    tool: tool.id,
+    step: tool.step,
+    method: null,
+    at: hour,
+    wafers: tool.batch,
+    // 패키지 단위로 판정하므로 웨이퍼 폐기는 없다.
+    scrap: 0,
+    values,
+    defects: [],
+    sites: null,
+    bins,
   };
 }
 
@@ -339,6 +499,8 @@ export function simulateRun(tool: SimTool, hour: number): SimRun | null {
   const { key, index, everyHours, batch } = tool;
   if ((hour + index) % everyHours !== 0) return null;
   if (toolState(key, index, hour) !== "run") return null;
+  if (tool.process === "eds") return simulateEdsRun(tool, hour);
+  if (tool.process === "packaging") return simulatePackagingRun(tool, hour);
   if (isPattern(tool.process)) return simulatePatternRun(tool, tool.process, hour);
   if (tool.process !== "wafer" && tool.process !== "oxidation") return simulateFilmRun(tool, hour);
 
@@ -399,6 +561,7 @@ export function simulateRun(tool: SimTool, hour: number): SimRun | null {
     defects:
       tool.step === INSPECTION_STEP ? defectMap(values.defects, keys) : [],
     sites,
+    bins: null,
   };
 }
 
@@ -442,6 +605,25 @@ export const detailSimulationSource: DetailSource = {
       }
     }
     return [...totals].map(([name, count]) => ({ name, count }));
+  },
+
+  async binCounts({ process, step, tool: toolId, from, to, bucketHours, bucketCount }) {
+    const tools = toolsOf(process).filter(
+      (tool) => tool.step === step && (toolId === null || tool.id === toolId),
+    );
+    const totals = new Map<string, { bucket: number; bin: number; count: number }>();
+    for (let hour = from - bucketHours * bucketCount; hour <= to; hour++) {
+      const bucket = Math.floor((hour - from) / bucketHours);
+      for (const tool of tools) {
+        for (const bin of simulateRun(tool, hour)?.bins ?? []) {
+          const key = `${bucket}/${bin}`;
+          const row = totals.get(key) ?? { bucket, bin, count: 0 };
+          row.count++;
+          totals.set(key, row);
+        }
+      }
+    }
+    return [...totals.values()];
   },
 
   async load({ process, tool: toolId, from, to, bucketHours, bucketCount }) {
@@ -496,8 +678,8 @@ export const detailSimulationSource: DetailSource = {
       for (const tool of tools) {
         const run = simulateRun(tool, hour);
         if (!run || (method !== null && run.method !== method)) continue;
-        const { run: id, defects, sites, at } = run;
-        maps.push({ run: id, tool: tool.id, method: run.method, at, defects, sites });
+        const { run: id, defects, sites, bins, at } = run;
+        maps.push({ run: id, tool: tool.id, method: run.method, at, defects, sites, bins });
         if (maps.length === limit) return maps;
       }
     }

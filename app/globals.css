@@ -73,7 +73,7 @@
   --font-sans: system-ui, -apple-system, "Segoe UI", "Malgun Gothic", sans-serif;
 }
 
-/* 공정 애니메이션(step-animation.tsx, step-scene.tsx, film-scene.tsx) */
+/* 공정 애니메이션(step-animation, step-scene, film-scene, eds-scene, packaging-scene) */
 @keyframes step-shift {
   to { transform: translate(var(--dx, 0), var(--dy, 0)); }
 }
