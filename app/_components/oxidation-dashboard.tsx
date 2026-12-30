@@ -15,6 +15,7 @@ import { FLAG_LEGEND, MetricGrid, RunPicker } from "./detail-ui";
 import { KeyMetrics, MetricRows } from "./key-metrics";
 import { ToolStatus } from "./tool-status";
 import { LineChart } from "./line-chart";
+import { OxidationScene } from "./oxidation-scene";
 import { PageControls } from "./page-controls";
 import { PageShell } from "./page-shell";
 import { Panel, TabbedPanel } from "./panel";
@@ -29,6 +30,7 @@ import {
   DETAIL_GRID,
   KpiRow,
 } from "./ui";
+import { WorkView } from "./work-view";
 
 const PATH = "/oxidation";
 
@@ -58,6 +60,27 @@ export async function OxidationDashboard({
 
   const { current, previous, selectedMap } = data;
   const query = { period, method, tool };
+  const running = data.tools.some((t) => t.state === "run");
+  const work = data.methods.map(({ id, recipe, series, thickness }) => {
+    const all = [...series, thickness];
+    return {
+      label: data.methods.length === 1 ? "작업 모습" : `${recipe.name} 작업 모습`,
+      content: (
+        <WorkView
+          key={id}
+          series={["temp_center", "gas_flow", "oxide_thickness"].map(
+            (key) => all.find((s) => s.metric.id === key)!,
+          )}
+        >
+          <OxidationScene
+            method={id}
+            values={Object.fromEntries(all.map((s) => [s.metric.id, s.points.at(-1)?.value]))}
+            running={running}
+          />
+        </WorkView>
+      ),
+    };
+  });
 
   return (
     <PageShell title="산화 공정" menu={{ path: "/oxidation", period, method }} fill>
@@ -103,9 +126,10 @@ export async function OxidationDashboard({
             alarms={data.alarms}
           />
           <TabbedPanel
-            title="산화로 핵심 조건"
+            title="산화 작업 모습"
             note={OXIDATION_FLOW.join(" → ")}
             tabs={[
+              ...work,
               {
                 label: "온도·압력·가스",
                 content:

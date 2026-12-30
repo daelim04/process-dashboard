@@ -11,6 +11,7 @@ import {
   PHOTO_STAGES,
   uniformityOf,
   type PatternId,
+  type PhotoStageId,
 } from "../_lib/detail/metrics";
 import { FLAG_LEGEND, MetricGrid, RunPicker } from "./detail-ui";
 import { KeyMetrics } from "./key-metrics";
@@ -19,6 +20,7 @@ import { OverlayScatter } from "./overlay-scatter";
 import { PageControls } from "./page-controls";
 import { PageShell } from "./page-shell";
 import { Pareto } from "./pareto";
+import { PatternScene } from "./pattern-scene";
 import { Panel, TabbedPanel } from "./panel";
 import { ToolStatus } from "./tool-status";
 import { ThicknessHeatmap } from "./thickness-heatmap";
@@ -32,6 +34,16 @@ import {
   KpiRow,
 } from "./ui";
 import { WaferMap } from "./wafer-map";
+import { WorkView } from "./work-view";
+
+/** 애니메이션 옆에 크게 보여줄 항목. 세부 단계를 고르면 그 단계의 항목이다. */
+const WORK_KEYS: Record<PatternId | PhotoStageId, string[]> = {
+  photo: ["cd", "overlay_x", "dose"],
+  coat: ["pr_thickness", "spin_rpm", "bake_temp"],
+  expose: ["dose", "focus", "overlay_x"],
+  develop: ["cd", "develop_time", "peb_temp"],
+  etch: ["etch_rate", "uniformity", "selectivity"],
+};
 
 /** 포토·식각 공정 화면 */
 export async function PatternDashboard({
@@ -102,6 +114,8 @@ export async function PatternDashboard({
     noMap
   );
 
+  const measured = [...data.quality, ...data.inputs];
+  const workKeys = WORK_KEYS[step ?? process];
   const stageName = PHOTO_STAGES.find((s) => s.id === step)?.name;
   const paretoNote = tool ? "전체 장비 기준" : data.periodLabel;
   // 공정마다 다른 대표 그림: 포토는 정렬 오차, 식각은 종점 검출 시간
@@ -162,9 +176,26 @@ export async function PatternDashboard({
             alarms={data.alarms}
           />
           <TabbedPanel
-            title={`${stageName ?? spec.name} 핵심 항목`}
+            title={`${stageName ?? spec.name} 작업 모습`}
             note={spec.flow.join(" → ")}
             tabs={[
+                {
+                  label: "작업 모습",
+                  content: (
+                    <WorkView
+                      series={workKeys.map((key) => measured.find((s) => s.metric.id === key)!)}
+                    >
+                      <PatternScene
+                        process={process}
+                        stage={step}
+                        values={Object.fromEntries(
+                          measured.map((s) => [s.metric.id, s.points.at(-1)?.value]),
+                        )}
+                        running={data.tools.some((t) => t.state === "run")}
+                      />
+                    </WorkView>
+                  ),
+                },
                 {
                   label: "핵심 항목",
                   content: <KeyMetrics series={data.keySeries} />,

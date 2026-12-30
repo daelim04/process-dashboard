@@ -57,8 +57,6 @@ function Icon({ name }: { name: keyof typeof ICONS }) {
   );
 }
 
-const soon = (...labels: string[]): Item[] => labels.map((label) => ({ label }));
-
 function sections({ path, period, step, method, tool, tools = [] }: MenuSelection) {
   const href = (pathname: string, query: Record<string, string> = {}): Href => ({
     pathname,
@@ -128,8 +126,12 @@ function sections({ path, period, step, method, tool, tools = [] }: MenuSelectio
       label: "식각",
       icon: "etch",
       items: [
-        { label: "건식 식각", href: href("/etch"), active: path === "/etch" },
-        ...soon("습식 식각"),
+        { label: "건식 식각", href: href("/etch"), active: path === "/etch" && step !== "wet" },
+        {
+          label: "습식 식각",
+          href: href("/etch", { step: "wet" }),
+          active: path === "/etch" && step === "wet",
+        },
       ],
     },
     {

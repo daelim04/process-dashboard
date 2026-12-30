@@ -333,6 +333,57 @@ function Plating({ id, read }: SceneProps) {
   );
 }
 
+/** 용액에 담그면 PR 사이로 드러난 산화막이 모든 방향으로 녹아 마스크 밑까지 파인다. */
+function WetEtch({ id, read }: SceneProps) {
+  const undercut = read("undercut");
+  const radius = 26 * (1 + undercut.offset * 0.25);
+  return (
+    <>
+      <rect x={24} y={24} width={260} height={158} fill={GAS_A} opacity={0.14} />
+      <path d="M24 16V182H284V16" fill="none" stroke={METAL} strokeWidth={4} />
+      <path d="M24 24h260" stroke={GAS_A} strokeWidth={2} />
+      {[44, 96, 150, 204, 258].map((x, i) => (
+        <circle
+          key={x} cx={x} cy={88} r={2 + (i % 2)} fill="none" stroke={GAS_A} strokeWidth={1.2}
+          className="anim-fall" style={css({ "--dy": "-52px", "--delay": `${-((i * 0.37) % 1.2)}s` })}
+        />
+      ))}
+      <rect x={40} y={112} width={228} height={40} fill={FILM} />
+      <clipPath id={`${id}-oxide`}>
+        <rect x={40} y={112} width={228} height={40} />
+      </clipPath>
+      <g clipPath={`url(#${id}-oxide)`}>
+        {[88, 196].map((x) => (
+          <path
+            key={x} d={`M${x} 112h24`} stroke="var(--seq-1)" strokeLinecap="round"
+            strokeWidth={radius * 2} className="anim-grow" style={css({ "--w": `${(radius * 2).toFixed(1)}px` })}
+          />
+        ))}
+      </g>
+      {[[40, 40], [120, 68], [228, 40]].map(([x, width]) => (
+        <rect key={x} x={x} y={98} width={width} height={14} fill={PLASMA} />
+      ))}
+      <rect x={40} y={152} width={228} height={22} fill={SILICON} stroke={SILICON_DARK} />
+      <Label x={154} y={94} anchor="middle">PR 마스크</Label>
+      <text x={154} y={135} fontSize={11} textAnchor="middle" fill="#191919">산화막</text>
+      <Label x={32} y={42}>BOE 용액</Label>
+      <path d="M186 122L172 64" stroke="var(--muted)" strokeWidth={0.8} strokeDasharray="2 2" />
+      <Label x={150} y={58} strong>{`언더컷 ${undercut.text}`}</Label>
+      {[
+        { name: "약액 온도", value: read("chemical_temp").text },
+        { name: "HF 농도", value: read("chemical_conc").text },
+        { name: "담금 시간", value: read("dip_time").text },
+        { name: "순환 유량", value: read("flow_rate").text },
+      ].map(({ name, value }, i) => (
+        <g key={name}>
+          <Label x={292} y={34 + i * 42}>{name}</Label>
+          <Label x={292} y={49 + i * 42} strong>{value}</Label>
+        </g>
+      ))}
+    </>
+  );
+}
+
 /** 패드가 남은 구리를 갈아 낸다. 넓은 배선은 가운데가(디싱), 촘촘한 곳은 절연막까지(에로전) 파인다. */
 function Cmp({ read }: SceneProps) {
   const dish = read("dishing").share * 11;
@@ -389,6 +440,7 @@ const SCENES: Record<string, { label: string; Scene: (props: SceneProps) => Reac
   implant: { label: "이온을 만들고 골라 가속해 웨이퍼에 넣은 뒤 열처리하는 모습", Scene: Implant },
   barrier: { label: "배선 홈에 배리어막과 씨앗층을 입히는 모습", Scene: Barrier },
   ecd: { label: "전기 도금으로 배선 홈을 구리로 채우는 모습", Scene: Plating },
+  wet: { label: "용액에 담근 산화막이 옆으로도 녹아 언더컷이 생기는 모습", Scene: WetEtch },
   cmp: { label: "홈 위에 남은 구리를 연마해 배선만 남기는 모습", Scene: Cmp },
 };
 

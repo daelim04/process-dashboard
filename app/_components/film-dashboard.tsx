@@ -31,7 +31,8 @@ export async function FilmDashboard({
   const period = parsePeriod(params.period);
   const tool = parseText(params.tool);
   const step = parseFilmStep(process, params.step);
-  const stepQuery = spec.steps.length > 1 ? step.id : null;
+  // 습식 식각은 단계가 하나지만 주소의 step으로 건식 식각과 구분한다.
+  const stepQuery = spec.steps.length > 1 || process === "wet" ? step.id : null;
   const data = await getFilmDetail(
     process,
     { period, tool, run: null },

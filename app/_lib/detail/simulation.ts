@@ -110,6 +110,17 @@ const FILM_TOOLS: SimTool[] = [
     })),
   ),
   ...[0, 1, 2, 3].map((i) => sharedTool(overviewKey("cmp"), i, "metal", "cmp")),
+  // 습식 식각 장비는 종합 화면에 넣지 않는다.
+  ...[0, 1].map((index) => ({
+    id: `WET-0${index + 1}`,
+    process: "wet" as const,
+    step: "wet",
+    key: 60,
+    index,
+    everyHours: 1,
+    batch: 0,
+    scrapRate: 0.006,
+  })),
 ];
 /** 종합 화면의 SPC 항목과 같은 측정값 */
 const OVERVIEW_METRICS: Record<string, string> = { cvd: "thickness", implant: "rs", cmp: "removal_rate" };
@@ -330,7 +341,7 @@ function simulateFilmRun(tool: SimTool, hour: number): SimRun {
   });
 
   let scrap: number;
-  // 배리어·도금은 2대가 CMP 4대와 같은 양을 처리한다.
+  // 종합 화면과 함께 쓰지 않는 장비는 2대가 4대와 같은 양을 처리한다.
   const wafers = toolMoves(key, index, hour) * (tool.shared ? 1 : 2);
   if (tool.shared) {
     const hourly = simulateHour(key, hour);
@@ -349,6 +360,8 @@ function simulateFilmRun(tool: SimTool, hour: number): SimRun {
   // 서로 계산되는 항목은 값이 어긋나지 않게 맞춘다.
   if (values.cycles) values.dep_rate = values.thickness / values.cycles;
   else if (values.dep_rate) values.dep_rate = (values.thickness / values.dep_time) * 60;
+  // 등방성 식각이라 옆으로도 깊이만큼 깎인다.
+  if (values.undercut) values.undercut = (values.etch_rate * values.dip_time) / 60;
   if (values.energy) values.depth = implantDepth(values.energy).depth;
 
   const sites = thicknessMap(values[spec.map], values.uniformity, keys);

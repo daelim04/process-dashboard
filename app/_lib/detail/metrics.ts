@@ -6,7 +6,7 @@ import { predictThickness, type Method } from "./deal-grove.ts";
 export type { Method };
 export type PatternId = "photo" | "etch";
 /** 증착, 이온주입, 금속 배선 */
-export type FilmId = "cvd" | "implant" | "metal";
+export type FilmId = "cvd" | "implant" | "metal" | "wet";
 export type DetailProcessId = "wafer" | "oxidation" | PatternId | FilmId | "eds" | "packaging";
 
 export type Metric = {
@@ -229,7 +229,7 @@ export type FilmStep = {
 };
 export type FilmSpec = {
   name: string;
-  path: "/deposition" | "/implant" | "/metal";
+  path: "/deposition" | "/implant" | "/metal" | "/etch";
   steps: FilmStep[];
 };
 
@@ -423,6 +423,36 @@ export const FILMS: Record<FilmId, FilmSpec> = {
         map: "line_thickness",
         defectKinds: ["Void", "Short", "Open"],
         consumable: { name: "연마 패드", action: "교체", hours: 60 },
+      },
+    ],
+  },
+  // 습식 식각의 설비 항목과 기준값은 산화막을 BOE(불산 계열)로 식각한다고 가정한 값이다.
+  wet: {
+    name: "습식 식각",
+    path: "/etch",
+    steps: [
+      {
+        id: "wet",
+        name: "습식 식각",
+        summary: "산화막을 BOE 용액에 담가 녹임 · 옆으로도 깎여(등방성) 언더컷이 생김",
+        quality: [
+          { id: "etch_rate", name: "식각률", unit: "nm/min", center: 100, sigma: 1.5, digits: 1 },
+          { id: "uniformity", name: "식각 균일도", unit: "%", center: 2.5, sigma: 0.4, digits: 2, upperOnly: true },
+          { id: "selectivity", name: "선택비", unit: ":1", center: 40, sigma: 1.5, digits: 1 },
+          { id: "undercut", name: "언더컷 폭", unit: "nm", center: 120, sigma: 2.2, digits: 1, upperOnly: true },
+          { id: "defect_count", name: "잔류물·결함 수", unit: "개", center: 6, sigma: 2, digits: 0, upperOnly: true },
+        ],
+        inputs: [
+          { id: "chemical_temp", name: "약액 온도", unit: "°C", center: 25, sigma: 0.2, digits: 1 },
+          { id: "chemical_conc", name: "불산(HF) 농도", unit: "%", center: 7, sigma: 0.1, digits: 2 },
+          { id: "dip_time", name: "담금 시간", unit: "s", center: 72, sigma: 0.6, digits: 1 },
+          { id: "flow_rate", name: "순환 유량", unit: "L/min", center: 20, sigma: 0.3, digits: 1 },
+          { id: "rinse_time", name: "린스 시간", unit: "s", center: 300, sigma: 3, digits: 0 },
+        ],
+        key: ["etch_rate", "undercut", "chemical_temp"],
+        map: "etch_rate",
+        defectKinds: ["잔류물", "스크래치", "파티클"],
+        consumable: { name: "약액", action: "교체", hours: 72 },
       },
     ],
   },
